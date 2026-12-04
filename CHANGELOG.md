@@ -60,6 +60,12 @@ Notable changes to Daystar. The format follows
     cache line costs more with more threads).
   - Each cell's viewers keep their peer and snapshot group, so flush looks no
     player up per viewer: 77%, no change after FxHash.
+  - The game socket's WebSocket done by hand (`ws.rs`, instead of
+    tokio-tungstenite): rooms write frames straight to the socket, and a socket's
+    task only writes what the socket could not take at once; one task per socket,
+    no lock between reading and writing, a read buffer never zeroed. 75% -> 62%.
+    Frames are no longer cut into 8 KB fragments (that kept the library's write
+    buffer small).
 - **Overcharge by what players feel, room by room:** the server slows rooms
   down when room ticks start late (p95 over 10 ms) or the runtime's threads are
   busy (over 92%), not by process CPU and the loop probe; it sets a budget per

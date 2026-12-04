@@ -18,3 +18,4 @@ pub mod room;
 pub mod space;
 pub mod stats;
 pub mod ticket;
+pub mod ws;

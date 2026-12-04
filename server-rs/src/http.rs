@@ -11,11 +11,11 @@
 
 use crate::auth::Auth;
 use crate::auth::config::origin_of;
-use crate::constants::{MAX_FRAME_BYTES, valid_room_id};
+use crate::constants::valid_room_id;
 use crate::registry::{Event, Registry};
-use crate::room::{Peer, Sent};
 use crate::stats::{Stats, epoch_ms};
 use crate::ticket::{TicketUser, constant_time_eq, sign_join, verify_join};
+use crate::ws;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -23,35 +23,13 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
-use tokio::sync::mpsc;
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
-use tokio_tungstenite::tungstenite::protocol::frame::Frame;
-use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
-use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
-type Socket = WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>;
-
-/// Frames waiting for one client; beyond this the client is not keeping up and
-/// frames are dropped (clients recover players they missed with "who").
-const OUTBOX: usize = 512;
-/// Close sockets that stop answering pings for this long.
-const IDLE: Duration = Duration::from_secs(60);
-const PING_EVERY: Duration = Duration::from_secs(25);
-/// Bigger frames go out as fragments of this size. The WebSocket library keeps
-/// its write buffer at the size of the largest frame it ever wrote, and "welcome"
-/// lists the whole room (~25 B per player): unfragmented, every socket would keep
-/// a buffer as big as its welcome (2 GB across 13,000 players).
-const FRAGMENT: usize = 8 * 1024;
 /// How long a join ticket lets a signed-in client connect.
 const JOIN_TICKET_TTL_MS: f64 = 30_000.0;
 pub const WS_PATH: &str = "/ws";
@@ -194,7 +172,7 @@ pub fn is_foreign_origin(headers: &HeaderMap, public_origin: Option<&str>) -> bo
     public_origin != origin_of(origin).as_deref()
 }
 
-/// WebSocket upgrade, done by hand so frames can be fragmented (see FRAGMENT).
+/// WebSocket upgrade; the socket after it is ws.rs's.
 async fn ws(State(s): State<AppState>, uri: Uri, req: Request) -> Response {
     let headers = req.headers();
     if is_foreign_origin(headers, s.public_origin.as_deref()) {
@@ -216,7 +194,7 @@ async fn ws(State(s): State<AppState>, uri: Uri, req: Request) -> Response {
     let Some(key) = headers.get(header::SEC_WEBSOCKET_KEY).filter(|_| upgrade) else {
         return (StatusCode::UPGRADE_REQUIRED, "WebSocket upgrade required").into_response();
     };
-    let accept = derive_accept_key(key.as_bytes());
+    let accept = ws::accept_key(key.as_bytes());
     let events = s.registry.acquire(&room);
     let stats = s.stats.clone();
     let conn = next_conn();
@@ -224,15 +202,8 @@ async fn ws(State(s): State<AppState>, uri: Uri, req: Request) -> Response {
     tokio::spawn(async move {
         match on_upgrade.await {
             Ok(upgraded) => {
-                let config = WebSocketConfig::default()
-                    .read_buffer_size(8 * 1024)
-                    .write_buffer_size(8 * 1024)
-                    .max_write_buffer_size(4 * 1024 * 1024)
-                    .max_message_size(Some(MAX_FRAME_BYTES))
-                    .max_frame_size(Some(MAX_FRAME_BYTES));
-                let io = hyper_util::rt::TokioIo::new(upgraded);
-                let socket = WebSocketStream::from_raw_socket(io, Role::Server, Some(config)).await;
-                connection(conn, socket, events, stats, account, reconnect).await;
+                let (io, early) = ws::io_of(upgraded);
+                ws::connection(conn, io, early, events, stats, account, reconnect).await;
             }
             // The room counted this connection: let it know it is not coming.
             Err(_) => {
@@ -252,131 +223,6 @@ async fn ws(State(s): State<AppState>, uri: Uri, req: Request) -> Response {
 fn next_conn() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-enum Out {
-    Data(Bytes),
-    Close,
-}
-
-/// The room's handle on a client: frames go to its outbox, dropped when full.
-struct OutboxPeer {
-    out: mpsc::Sender<Out>,
-}
-
-impl Peer for OutboxPeer {
-    fn send(&self, data: Bytes) -> Sent {
-        let depth = self.out.max_capacity() - self.out.capacity();
-        match self.out.try_send(Out::Data(data)) {
-            Err(mpsc::error::TrySendError::Full(_)) => Sent::Dropped,
-            _ => Sent::Queued { depth },
-        }
-    }
-
-    fn close(&self) {
-        // Past a full outbox too: the writer closes the socket when it gets there.
-        let out = self.out.clone();
-        if let Err(mpsc::error::TrySendError::Full(_)) = out.try_send(Out::Close) {
-            tokio::spawn(async move {
-                let _ = out.send(Out::Close).await;
-            });
-        }
-    }
-}
-
-/// One client: a writer task drains its outbox (several frames per flush when
-/// they pile up); this task reads frames and forwards them to the room.
-async fn connection(
-    conn: u64,
-    socket: Socket,
-    events: mpsc::UnboundedSender<Event>,
-    stats: Arc<Stats>,
-    account: Option<TicketUser>,
-    reconnect: bool,
-) {
-    let (mut sink, mut stream) = socket.split();
-    let (out_tx, mut out_rx) = mpsc::channel::<Out>(OUTBOX);
-    let peer = Arc::new(OutboxPeer { out: out_tx });
-    let _ = events.send(Event::Open { conn, peer, account, reconnect });
-    stats.sockets.fetch_add(1, Ordering::Relaxed);
-
-    let writer = tokio::spawn(async move {
-        let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
-        loop {
-            tokio::select! {
-                out = out_rx.recv() => {
-                    let mut next = out;
-                    loop {
-                        match next {
-                            Some(Out::Data(data)) if data.len() <= FRAGMENT => {
-                                if sink.feed(Message::Binary(data)).await.is_err() {
-                                    return;
-                                }
-                            }
-                            Some(Out::Data(data)) => {
-                                // One message in several frames: binary, continue..., final.
-                                let mut offset = 0;
-                                while offset < data.len() {
-                                    let end = (offset + FRAGMENT).min(data.len());
-                                    let opcode = OpCode::Data(if offset == 0 { Data::Binary } else { Data::Continue });
-                                    let frame = Frame::message(data.slice(offset..end), opcode, end == data.len());
-                                    if sink.feed(Message::Frame(frame)).await.is_err() {
-                                        return;
-                                    }
-                                    offset = end;
-                                }
-                            }
-                            Some(Out::Close) | None => {
-                                let _ = sink.send(Message::Close(None)).await;
-                                return;
-                            }
-                        }
-                        match out_rx.try_recv() {
-                            Ok(more) => next = Some(more),
-                            Err(_) => break,
-                        }
-                    }
-                    if sink.flush().await.is_err() {
-                        return;
-                    }
-                }
-                _ = ping.tick() => {
-                    if sink.send(Message::Ping(Default::default())).await.is_err() {
-                        return;
-                    }
-                }
-            }
-        }
-    });
-
-    // A client silent for IDLE is gone. Checked every quarter of it rather than
-    // with a timer per read: one timer for the socket's life, not one per frame.
-    let mut last_heard = tokio::time::Instant::now();
-    let mut check = tokio::time::interval_at(last_heard + IDLE / 4, IDLE / 4);
-    loop {
-        tokio::select! {
-            frame = stream.next() => {
-                last_heard = tokio::time::Instant::now();
-                match frame {
-                    Some(Ok(Message::Binary(data))) => {
-                        if events.send(Event::Frame { conn, data }).is_err() {
-                            break;
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                    Some(Ok(_)) => {} // text, pings and pongs: still alive
-                }
-            }
-            _ = check.tick() => {
-                if last_heard.elapsed() >= IDLE {
-                    break;
-                }
-            }
-        }
-    }
-    let _ = events.send(Event::Close { conn });
-    writer.abort();
-    stats.sockets.fetch_sub(1, Ordering::Relaxed);
 }
 
 // ------------------------------------------------------------------ static client

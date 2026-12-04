@@ -24,7 +24,8 @@ bigger rooms. The load test's bots need the same.
 | --- | --- |
 | `room.rs` | a room as a pure state machine: joins, roles, chat, voice, snapshots, area of interest, reactions, hands, polls, orbit, seats. Time comes in as an argument and players are a `Peer` trait, so `room_tests.rs` runs it deterministically |
 | `registry.rs` | rooms by id, each in a task of its own fed by a channel; created by the first connection, gone with the last |
-| `http.rs` | routes, the WebSocket upgrade (by hand, so big frames go out fragmented), each socket's outbox and writer task, the static client |
+| `http.rs` | routes, the WebSocket upgrade, the static client |
+| `ws.rs` | the game socket's WebSocket, done by hand: rooms write frames straight to the socket, a task per socket reads and writes what the socket could not take at once |
 | `protocol.rs` | the binary protocol, and the **source of truth** for it (below) |
 | `auth/` | accounts: config, JWTs (HS256 access tokens, Authentik's RS256 id_tokens), the OIDC client, sessions in Postgres, routes |
 | `db.rs`, `migrations/` | Postgres pool, migrations (built into the binary, applied at startup under an advisory lock), throwaway test schemas |
@@ -53,12 +54,13 @@ Without `UPDATE_FIXTURES`, a stale fixtures file fails `cargo test`.
 - **One task per room** owns all of its state (no locks). Connections send it
   events over a channel; it drains them in batches and ticks on its own clock.
   Rooms spread over every core (`RS_THREADS` caps the threads).
-- **A writer task per socket** drains an outbox of 512 frames; a client that
-  stops reading loses frames past that (it recovers missed players with `who`)
-  rather than holding the room up. Snapshots are built once per group and shared
-  (`Bytes` is reference counted).
-- Frames above 8 KB (a big room's welcome) go out in 8 KB fragments, so a socket's
-  write buffer never grows to the size of the largest frame it ever sent.
+- **Rooms write frames straight to the socket** (a non-blocking write on the
+  room's thread; no channel, no writer task woken per frame). What the socket
+  will not take at once waits in an outbox of 512 frames for the socket's task
+  to write; a client that stops reading loses frames past that (it recovers
+  missed players with `who`) rather than holding the room up. Snapshots are
+  built once per group and shared (`Bytes` is reference counted). Over TLS the
+  task writes every frame.
 - Accounts are off without `OIDC_ISSUER`. Access tokens and join tickets use the
   TypeScript server's exact formats, so signed-in sessions carried over.
 - Postgres is reached without TLS: `PGSSLMODE` disable or prefer.

@@ -23,7 +23,7 @@ The built client is not committed, so `npm start` on a fresh clone without
 ## Stack
 
 - **Client:** PixiJS v8 + Vite (TypeScript)
-- **Server:** Rust (tokio, axum, tokio-tungstenite), in `server-rs/`; it also
+- **Server:** Rust (tokio, axum, its own WebSocket), in `server-rs/`; it also
   serves the built client. Each room is a task of its own, so rooms and sockets
   use every core. Moved from Bun to Rust in December 2026 (see "Rust port").
 - **Tools:** the load test, its web UI and run history are Rust too
