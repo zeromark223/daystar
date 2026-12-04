@@ -304,6 +304,7 @@ dependencies = [
  "rand 0.10.4",
  "reqwest",
  "rsa",
+ "rustc-hash",
  "rustls-pki-types",
  "serde",
  "serde_json",

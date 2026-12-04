@@ -51,6 +51,8 @@ Notable changes to Daystar. The format follows
 - **Server performance** (one commit each, measured as the server's CPU holding
   8,000 bots in rooms of 1,000 at 20 Hz on two P-core threads; 87% before):
   - mimalloc as the allocator: 82%.
+  - FxHash for the room's maps of player ids, and Vecs indexed by map cell for
+    its viewers and grid: 74%.
 - **Overcharge by what players feel, room by room:** the server slows rooms
   down when room ticks start late (p95 over 10 ms) or the runtime's threads are
   busy (over 92%), not by process CPU and the loop probe; it sets a budget per

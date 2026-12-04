@@ -6,7 +6,7 @@
 //! per connection to send through. Time comes in as an argument (Unix ms), so
 //! tests drive a room exactly.
 
-use crate::aoi::{cell_fully_in_view, cell_near, cell_of, cells_in_view, in_view};
+use crate::aoi::{CELLS, cell_fully_in_view, cell_near, cell_of, cells_in_view, in_view};
 use crate::audience::{MAX_REACTIONS_PER_SNAPSHOT, REACTION_BURST, REACTIONS_PER_SEC, hand_ticket};
 use crate::constants::*;
 use crate::orbit::{NO_SLOT, STAGE_SLOTS, free_slot, orbit_position};
@@ -18,8 +18,14 @@ use crate::ticket::TicketUser;
 use bytes::Bytes;
 use indexmap::{IndexMap, IndexSet};
 use rand::RngExt;
-use std::collections::{HashMap, HashSet, VecDeque};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+
+/// Player ids and cells are small integers the room hands out itself: a fast
+/// hash beats the default SipHash, which guards against keys an attacker picks.
+type FxIndexMap<K, V> = IndexMap<K, V, FxBuildHasher>;
+type FxIndexSet<K> = IndexSet<K, FxBuildHasher>;
 
 /// Extra distance tolerated per move to absorb network jitter.
 const MOVE_SLACK: f64 = 24.0;
@@ -134,18 +140,18 @@ impl Player {
 /// Changes, voice, joins and leaves a snapshot group has not been sent yet.
 #[derive(Default)]
 struct Pending {
-    changed: IndexSet<u16>,
+    changed: FxIndexSet<u16>,
     voice: Vec<VoiceFrame>,
     /// When the oldest frame in `voice` arrived.
     voice_since: f64,
     /// Players who joined (described as they are at flush time) and ids that left.
-    joined: IndexSet<u16>,
+    joined: FxIndexSet<u16>,
     left: Vec<u16>,
     reactions: Vec<Reaction>,
-    hands: IndexMap<u16, u32>,
+    hands: FxIndexMap<u16, u32>,
     poll_counts: Option<Vec<u16>>,
     /// Orbit mode: seats given since the last snapshot.
-    slots: IndexMap<u16, u16>,
+    slots: FxIndexMap<u16, u16>,
 }
 
 /// A role an account holds in this room: `holder` is the player holding it now,
@@ -161,9 +167,9 @@ pub struct Seat {
 
 struct OrbitMode {
     start: f64,
-    slots: IndexMap<u16, u16>,
+    slots: FxIndexMap<u16, u16>,
     /// Where each player was before the gather (or arrived meanwhile): the release sends them back.
-    homes: HashMap<u16, (f64, f64, Dir)>,
+    homes: FxHashMap<u16, (f64, f64, Dir)>,
 }
 
 struct Conn {
@@ -177,8 +183,8 @@ pub struct Room {
     opts: RoomOptions,
     /// The latest time handed in (Unix ms).
     now: f64,
-    conns: HashMap<ConnId, Conn>,
-    players: IndexMap<u16, Player>,
+    conns: FxHashMap<ConnId, Conn>,
+    players: FxIndexMap<u16, Player>,
     /// Roles held by signed-in accounts (key: users.id).
     seats: HashMap<String, Seat>,
     chat: VecDeque<ChatMessage>,
@@ -194,16 +200,16 @@ pub struct Room {
     pending: [Pending; 2],
     /// The groups' pending sets differ (after a 2-group tick); they are flushed separately.
     diverged: bool,
-    /// Players by the map cell they view from: one snapshot per cell and group.
-    viewers: HashMap<u16, IndexSet<u16>>,
-    /// Every player by map cell, to find who is in view.
-    grid: HashMap<u16, HashSet<u16>>,
+    /// Players by the map cell they view from (indexed by cell): one snapshot per cell and group.
+    viewers: Vec<FxIndexSet<u16>>,
+    /// Every player by map cell (indexed by cell, in no order), to find who is in view.
+    grid: Vec<Vec<u16>>,
     /// Players still owed a fresh view after a release.
-    fresh_views_due: IndexSet<u16>,
+    fresh_views_due: FxIndexSet<u16>,
     poll: Option<Poll>,
     poll_counted_at: f64,
     /// Players who moved since the poll started: only they vote.
-    poll_movers: HashSet<u16>,
+    poll_movers: FxHashSet<u16>,
     orbit: Option<OrbitMode>,
     /// Whether the room should tick (someone joined and a connection is open).
     pub ticking: bool,
@@ -217,7 +223,7 @@ fn send(peer: &Arc<dyn Peer>, msg: &ServerMessage) {
     peer.send(encode_server(msg));
 }
 
-fn slot_list(slots: &IndexMap<u16, u16>) -> Vec<SlotChange> {
+fn slot_list(slots: &FxIndexMap<u16, u16>) -> Vec<SlotChange> {
     slots.iter().map(|(&id, &slot)| SlotChange { id, slot }).collect()
 }
 
@@ -241,8 +247,8 @@ impl Room {
         Room {
             opts,
             now: 0.0,
-            conns: HashMap::new(),
-            players: IndexMap::new(),
+            conns: FxHashMap::default(),
+            players: FxIndexMap::default(),
             seats: HashMap::new(),
             chat: VecDeque::new(),
             next_player_id: 1,
@@ -254,12 +260,12 @@ impl Room {
             ticks: 0,
             pending: [Pending::default(), Pending::default()],
             diverged: false,
-            viewers: HashMap::new(),
-            grid: HashMap::new(),
-            fresh_views_due: IndexSet::new(),
+            viewers: (0..CELLS).map(|_| FxIndexSet::default()).collect(),
+            grid: vec![Vec::new(); CELLS],
+            fresh_views_due: FxIndexSet::default(),
             poll: None,
             poll_counted_at: 0.0,
-            poll_movers: HashSet::new(),
+            poll_movers: FxHashSet::default(),
             orbit: None,
             ticking: false,
         }
@@ -447,7 +453,7 @@ impl Room {
         self.players.insert(id, player);
         self.file(id);
         self.group_sizes[group] += 1;
-        self.viewers.entry(cell).or_default().insert(id);
+        self.viewers[cell as usize].insert(id);
         self.remember(id);
         self.ticking = true;
         if let Some(stats) = &self.opts.stats {
@@ -492,9 +498,8 @@ impl Room {
             let here = cell_of(x, y);
             let mut around = 0;
             for cell in cells_in_view(here) {
-                if let Some(set) = self.grid.get(cell) {
-                    around += set.iter().filter(|q| **q != id && self.players.get(*q).is_some_and(|q| in_view(q.x, q.y, here))).count();
-                }
+                let set = &self.grid[*cell as usize];
+                around += set.iter().filter(|q| **q != id && self.players.get(*q).is_some_and(|q| in_view(q.x, q.y, here))).count();
                 if around >= fewest {
                     break;
                 }
@@ -740,7 +745,7 @@ impl Room {
             return;
         }
         p.who_at = now;
-        let mut seen = HashSet::new();
+        let mut seen = FxHashSet::default();
         let (mut players, mut missing) = (Vec::new(), Vec::new());
         for &q in ids.iter().filter(|q| seen.insert(**q)) {
             match self.players.get(&q) {
@@ -768,7 +773,7 @@ impl Room {
             let final_poll = Poll { open: false, counts, ..poll.clone() };
             self.end_poll(final_poll);
         }
-        let mut slots = IndexMap::new();
+        let mut slots = FxIndexMap::default();
         let (mut stage, mut ring) = (0u16, STAGE_SLOTS);
         for p in self.players.values().filter(|p| p.role != Role::Host) {
             let slot = if p.role == Role::Speaker && stage < STAGE_SLOTS {
@@ -830,7 +835,7 @@ impl Room {
         if self.fresh_views_due.is_empty() {
             return;
         }
-        let mut by_cell: IndexMap<u16, Vec<u16>> = IndexMap::new();
+        let mut by_cell: FxIndexMap<u16, Vec<u16>> = FxIndexMap::default();
         let take = self.fresh_views_due.len().min(FRESH_VIEWS_PER_TICK);
         for id in self.fresh_views_due.drain(..take) {
             if let Some(p) = self.players.get(&id) {
@@ -841,7 +846,7 @@ impl Room {
         for (cell, due) in by_cell {
             let mut players = stage.clone();
             for near in cells_in_view(cell) {
-                for q in self.grid.get(near).into_iter().flatten() {
+                for q in &self.grid[*near as usize] {
                     let q = &self.players[q];
                     if q.role == Role::Guest && in_view(q.x, q.y, cell) {
                         players.push(q.state());
@@ -1120,27 +1125,22 @@ impl Room {
         }
         self.unfile(id);
         self.players[&id].grid_cell = cell;
-        self.grid.entry(cell).or_default().insert(id);
+        self.grid[cell as usize].push(id);
     }
 
     fn unfile(&mut self, id: u16) {
-        let cell = self.players[&id].grid_cell;
-        if let Some(set) = self.grid.get_mut(&cell) {
-            set.remove(&id);
-            if set.is_empty() {
-                self.grid.remove(&cell);
-            }
+        let cell = self.players[&id].grid_cell as usize;
+        // Not filed yet: grid_cell is still u16::MAX.
+        if let Some(set) = self.grid.get_mut(cell)
+            && let Some(i) = set.iter().position(|&q| q == id)
+        {
+            set.swap_remove(i);
         }
     }
 
     fn remove_viewer(&mut self, id: u16) {
         let cell = self.players[&id].cell;
-        if let Some(set) = self.viewers.get_mut(&cell) {
-            set.shift_remove(&id);
-            if set.is_empty() {
-                self.viewers.remove(&cell);
-            }
-        }
+        self.viewers[cell as usize].shift_remove(&id);
     }
 
     /// A player moved: entering another cell it switches snapshots and gets
@@ -1154,7 +1154,7 @@ impl Room {
         }
         self.remove_viewer(id);
         self.players[&id].cell = cell;
-        self.viewers.entry(cell).or_default().insert(id);
+        self.viewers[cell as usize].insert(id);
         if !tell {
             return;
         }
@@ -1164,7 +1164,7 @@ impl Room {
             if cell_fully_in_view(near, from) {
                 continue;
             }
-            for q in self.grid.get(&near).into_iter().flatten() {
+            for q in &self.grid[near as usize] {
                 let q = &self.players[q];
                 if q.id != id && in_view(q.x, q.y, cell) && !in_view(q.x, q.y, from) {
                     players.push(q.state());
@@ -1238,7 +1238,7 @@ impl Room {
 
         // The host and speakers are always in view; everyone else by map cell.
         let mut stage = Vec::new();
-        let mut by_cell: HashMap<u16, Vec<(f64, f64, [u8; SNAPSHOT_ENTRY_BYTES])>> = HashMap::new();
+        let mut by_cell: FxHashMap<u16, Vec<(f64, f64, [u8; SNAPSHOT_ENTRY_BYTES])>> = FxHashMap::default();
         for id in &p.changed {
             let Some(q) = self.players.get(id) else { continue };
             let entry = snapshot_entry(&q.state(), now - q.moved_at);
@@ -1250,7 +1250,11 @@ impl Room {
         }
 
         let mut entries: Vec<&[u8]> = Vec::new();
-        for (&cell, viewers) in &self.viewers {
+        for (cell, viewers) in self.viewers.iter().enumerate() {
+            if viewers.is_empty() {
+                continue;
+            }
+            let cell = cell as u16;
             let mut counts = [0usize; 2];
             for v in viewers {
                 let g = self.players[v].group;
@@ -1335,7 +1339,7 @@ fn seat_player(orbit: &mut OrbitMode, pending: &mut [Pending; 2], p: &mut Player
     // A newcomer's home is where it arrived; a reseated player keeps its own.
     orbit.homes.entry(p.id).or_insert((p.x, p.y, p.dir));
     let seat = slot.unwrap_or_else(|| {
-        let taken: HashSet<u16> = orbit.slots.values().copied().collect();
+        let taken: FxHashSet<u16> = orbit.slots.values().copied().collect();
         free_slot(p.role == Role::Speaker, |s| taken.contains(&s))
     });
     orbit.slots.insert(p.id, seat);

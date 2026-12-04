@@ -8,6 +8,8 @@ use std::sync::OnceLock;
 /// Cells per row in a key; the 10,000 px world needs 27.
 const ROW: u16 = 64;
 const ROWS: u16 = 32;
+/// Map cells there are: a cell's key is below this, so per-cell tables are Vecs.
+pub const CELLS: usize = (ROW * ROWS) as usize;
 
 /// Map cell of a position (clamped into the grid).
 pub fn cell_of(x: f64, y: f64) -> u16 {
@@ -52,8 +54,6 @@ struct Table {
     /// One bit per (cell, other): cells_in_view as a set.
     bits: Vec<u64>,
 }
-
-const CELLS: usize = (ROW as usize) * (ROWS as usize);
 
 fn table() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
