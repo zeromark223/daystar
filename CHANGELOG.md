@@ -96,10 +96,15 @@ Notable changes to Daystar. The format follows
 ### Fixed
 
 - Load test: bots spent three quarters of their CPU zero-filling tungstenite's
-  128 KB read buffer before every socket read; they now use 8 KB (as the server
-  does) and turn Nagle off like the browser. At 6,000 bots their CPU fell about
-  7x, and on a laptop the server under test got faster too (less memory traffic
-  and heat next to it): earlier laptop measurements understate both servers.
+  128 KB read buffer before every socket read, and on a laptop that also slowed
+  the server under test (memory traffic and heat next to it): earlier laptop
+  measurements understate both servers. Bots now use their own minimal
+  WebSocket client (`tools/loadtest/src/rawws.rs`, ws:// and wss://): bytes read
+  into a buffer that is never zeroed, frames parsed in place, a zero mask key,
+  a tick's frames in one write, Nagle off like the browser. Idle bots sleep
+  until they next have something to send instead of waking 20 times a second.
+  Holding 6,000 bots they use 0.67 of a core, against 1.19 for the TypeScript
+  bots on Bun (`--bot-socket raw`), and both measure the same server alike.
 - Load test: a bot worker crashed (`InvalidStateError` in `promoteSpeakers`) when
   a room's host bot lost its socket under heavy load (seen at ~30,000 bots on a
   4-server cluster) and a speaker rejoined; the host now promotes only while its

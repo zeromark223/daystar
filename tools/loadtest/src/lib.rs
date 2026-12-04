@@ -9,6 +9,7 @@ pub mod health;
 pub mod hist;
 pub mod ogg;
 pub mod options;
+pub mod rawws;
 pub mod run;
 pub mod rundb;
 pub mod web;

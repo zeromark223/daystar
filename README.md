@@ -581,7 +581,10 @@ still while the host has everyone in orbit, as the client does.
 Bots are kept cheap so they can share a machine with the server: only one in ten
 (`--measure-share`, default 0.1) times its moves, snapshot gaps and voice, the rest
 only count frames (scanning snapshots in place), and none of them decodes the whole
-room in `welcome`.
+room in `welcome`. They speak WebSocket through a minimal client of their own
+(`tools/loadtest/src/rawws.rs`), and a bot standing still sleeps until it next has
+something to send. Holding 6,000 bots in rooms of 1,000, they use about two thirds
+of a core.
 
 With server and bots on one machine, the `srv CPU` column understates a busy
 server: loopback network processing runs as softirq on the server's core and is not

@@ -14,14 +14,13 @@ use daystar::protocol::{
     ClientMessage, Dir, Role, SNAPSHOT_ENTRY_BYTES as ENTRY, ServerMessage, decode_server, encode_client, op, quantize,
 };
 use daystar::space::{can_be_at, constrain};
-use futures_util::{SinkExt, StreamExt};
 use rand::RngExt;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
-use tokio_tungstenite::tungstenite::Message;
+use crate::rawws::RawWs;
 
 /// The client's voice frame length: frame k covers [epoch + 20k, epoch + 20(k+1)) ms.
 pub const VOICE_FRAME_MS: f64 = 20.0;
@@ -399,56 +398,83 @@ impl Crowd {
         let join_by = tokio::time::Instant::now() + JOIN_TIMEOUT;
         let mut stop = self.stop.clone();
         let connected = tokio::select! {
-            c = tokio::time::timeout_at(join_by, tokio_tungstenite::connect_async_with_config(url, Some(socket_config()), true)) => c,
+            c = tokio::time::timeout_at(join_by, RawWs::connect(url)) => c,
             _ = stop.changed() => return None,
         };
-        let socket = match connected {
-            Ok(Ok((socket, _))) => socket,
+        let mut ws = match connected {
+            Ok(Ok(ws)) => ws,
             Ok(Err(_)) => {
                 self.counters.errors.fetch_add(1, Relaxed);
                 return Some("1006".into());
             }
             Err(_) => return Some("timeout".into()),
         };
-        let (mut sink, mut stream) = socket.split();
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Bytes>();
         bot.live.lock().unwrap().out = Some(out_tx.clone());
         let join = encode_client(&ClientMessage::Join { name: bot.name.clone(), appearance: walk.appearance, host_key: bot.host_key.clone() });
         self.counters.bytes_out.fetch_add(join.len() as u64, Relaxed);
-        if sink.send(Message::Binary(join)).await.is_err() {
+        if ws.send(&join).await.is_err() {
             return Some("1006".into());
         }
         walk.pending.clear();
         walk.last_snapshot = None;
-        // Each bot sends once per tick, at its own phase so the crowd does not send in bursts.
+        // Each bot sends once per tick, at its own phase so the crowd does not send in
+        // bursts; a bot with nothing to send sleeps until it has (see Walk::idle_until).
         let period = Duration::from_secs_f64(1.0 / TICK_RATE as f64);
-        let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + period.mul_f64(random()), period);
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut next_tick = tokio::time::Instant::now() + period.mul_f64(random());
+        // Made once, not on every turn of the loop: a crowd's timers add up.
+        let tick_timer = tokio::time::sleep_until(next_tick);
+        let join_timer = tokio::time::sleep_until(join_by);
+        let stopped = stop.changed();
+        tokio::pin!(tick_timer, join_timer, stopped);
         loop {
             let joined = bot.live.lock().unwrap().joined;
             tokio::select! {
-                frame = stream.next() => match frame {
-                    Some(Ok(Message::Binary(data))) => self.receive(bot, walk, &data, retries),
-                    Some(Ok(Message::Close(frame))) => return Some(frame.map_or("1005".into(), |f| u16::from(f.code).to_string())),
-                    Some(Ok(_)) => {}
-                    Some(Err(_)) | None => return Some("1006".into()),
-                },
-                Some(frame) = out_rx.recv() => {
-                    if sink.send(Message::Binary(frame)).await.is_err() {
+                read = ws.fill() => {
+                    if read.is_err() {
+                        return Some("1006".into());
+                    }
+                    let drained = ws.drain(|data| self.receive(bot, walk, data, retries));
+                    // Pongs (and the reply to a close) go out right away.
+                    let flushed = ws.flush().await;
+                    if let Err(code) = drained {
+                        return Some(code);
+                    }
+                    if flushed.is_err() {
                         return Some("1006".into());
                     }
                 }
-                _ = ticks.tick(), if joined => {
-                    for frame in walk.tick(bot, &self.cfg, crate::now_ms()) {
-                        self.counters.bytes_out.fetch_add(frame.len() as u64, Relaxed);
-                        if sink.send(Message::Binary(frame)).await.is_err() {
-                            return Some("1006".into());
-                        }
+                Some(frame) = out_rx.recv() => {
+                    // Voice and the host's commands, with whatever else is waiting.
+                    ws.queue(&frame);
+                    while let Ok(more) = out_rx.try_recv() {
+                        ws.queue(&more);
+                    }
+                    if ws.flush().await.is_err() {
+                        return Some("1006".into());
                     }
                 }
-                _ = tokio::time::sleep_until(join_by), if !joined => return Some("timeout".into()),
-                _ = stop.changed() => {
-                    let _ = sink.send(Message::Close(None)).await;
+                _ = &mut tick_timer, if joined => {
+                    let now = crate::now_ms();
+                    for frame in walk.tick(bot, &self.cfg, now) {
+                        self.counters.bytes_out.fetch_add(frame.len() as u64, Relaxed);
+                        ws.queue(&frame);
+                    }
+                    if ws.flush().await.is_err() {
+                        return Some("1006".into());
+                    }
+                    // The next tick on this bot's own grid, at or after it has something to do.
+                    let idle = Duration::from_secs_f64((walk.idle_until(now) - now).max(0.0) / 1000.0);
+                    next_tick += period * (1 + (idle.as_secs_f64() / period.as_secs_f64()).floor() as u32);
+                    let late = tokio::time::Instant::now();
+                    if next_tick < late {
+                        next_tick = late + period;
+                    }
+                    tick_timer.as_mut().reset(next_tick);
+                }
+                _ = &mut join_timer, if !joined => return Some("timeout".into()),
+                _ = &mut stopped => {
+                    ws.close().await;
                     return None;
                 }
             }
@@ -644,14 +670,6 @@ impl Crowd {
     }
 }
 
-/// The bots' WebSocket settings. tungstenite zero-fills its whole read buffer
-/// (128 KB by default) before every read from the socket: with thousands of bots
-/// that was three quarters of their CPU, for snapshots of a few KB. 8 KB, as the
-/// server uses; a bigger frame just takes more reads. Nagle off, as the client.
-fn socket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
-    tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default().read_buffer_size(8 * 1024).write_buffer_size(0)
-}
-
 /// A bot's walk, kept across reconnects.
 struct Walk {
     appearance: u8,
@@ -705,6 +723,20 @@ impl Walk {
     }
 
     /// One tick: the frames the bot sends (a chat line, a move).
+    /// When the bot next has something to send (now while it walks): the end of
+    /// its idle stretch or its next chat line, and at least once a second (orbit
+    /// mode can end any time, and a welcome changes the walk).
+    fn idle_until(&self, now: f64) -> f64 {
+        if self.walking && !self.orbiting {
+            return now;
+        }
+        let mut at = (now + 1000.0).min(self.next_chat);
+        if !self.orbiting {
+            at = at.min(self.phase_until);
+        }
+        at
+    }
+
     fn tick(&mut self, bot: &Bot, cfg: &Config, now: f64) -> Vec<Bytes> {
         let mut out = Vec::new();
         if now >= self.next_chat {
