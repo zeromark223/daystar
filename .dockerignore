@@ -1,13 +1,14 @@
-node_modules
+# The game server image (Dockerfile). Dockerfile.loadtest has its own list.
+*
+!package.json
+!package-lock.json
+!client
+!shared
+!Cargo.toml
+!Cargo.lock
+!server-rs
+!tools/loadtest
+!tools/loadtest-web/templates.json
 client/dist
-assets
-tools
-.git
-*.log
 server-rs/target
-.env
-.loadtest-last.json
-ref
-coolify.config.json
-*.coolify.config.json
-*.zip
+server-rs/fixtures

@@ -10,7 +10,7 @@ client/public/assets/
 *.pem
 .health-token
 .env
-server-rs/target
+target/
 loadtest-logs
 
 # coolify-deploy settings, one per image (coolify.config.json, loadtest.coolify.config.json, ...)

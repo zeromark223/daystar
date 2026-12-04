@@ -13,11 +13,11 @@
  *
  * Walkers come in two kinds: "raf" sends like the browser (a move on the first
  * display frame at least 50 ms after the last one), "timer" like the load-test bots
- * (a setInterval every 50 ms). --jitter delays what the observer receives by up to
+ * (a timer every 50 ms). --jitter delays what the observer receives by up to
  * that many ms, like a phone network. Run it next to a load test for a busy room:
  *
- *   bun tools/loadtest.ts --max 100 --hold 600 --moving 0.2 --chat-every 0 --room-prefix smooth
- *   bun tools/smoothness.ts --target http://127.0.0.1:3300 --room smooth-all --jitter 80
+ *   cargo run --release -p loadtest -- --max 100 --hold 600 --moving 0.2 --chat-every 0 --room-prefix smooth
+ *   node tools/smoothness.ts --target http://127.0.0.1:3300 --room smooth-all --jitter 80
  */
 import { parseArgs } from "node:util";
 import { MOVE_SPEED, TICK_RATE } from "../shared/src/constants.ts";

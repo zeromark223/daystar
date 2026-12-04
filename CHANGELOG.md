@@ -46,18 +46,64 @@ Notable changes to Daystar. The format follows
 - docs/todo.md: cluster v2 with shards (under consideration), one clock for all
   of a server's rooms, and the mesh cluster's overload behaviour.
 
+### Changed
+
+- **Overcharge by what players feel, room by room:** the server slows rooms
+  down when room ticks start late (p95 over 10 ms) or the runtime's threads are
+  busy (over 92%), not by process CPU and the loop probe; it sets a budget per
+  room just under the costliest room's share of a thread, and each room times its
+  ticks and jumps to the rate that fits (small rooms keep 20 Hz). `/api/health`
+  adds `tickLateP95Ms`, `tickLateP99Ms`, `tickLateMaxMs`, `busy`, `roomBudget`,
+  `snapshotHzMin`; the load test adds a `late p99` column and judges by it. Rooms of
+  1,000 on a Ryzen AI 7 350: two P-core threads meet every target at 16,000
+  players; one thread, like Bun on two cores, at 10,000.
+- **Daystar runs on Rust instead of Bun.** The game server is the Rust server
+  (`server-rs/`, crate `daystar`), caught up with every feature of the Bun one:
+  raised hands, reactions, polls, orbit, seats by account, `/api/rooms/mine`,
+  the Origin check, accounts with Authentik (OIDC + PKCE, sessions and refresh
+  rotation in Postgres, migrations built into the binary). Rooms are tasks spread
+  over every core (`RS_THREADS` caps them); a socket that stops reading loses
+  frames past a 512-frame outbox. Optional TLS (`TLS_CERT`/`TLS_KEY`); `.env` is
+  read from the working directory. Access tokens and join tickets keep the old
+  formats, so sessions carry over.
+- **Rust is the protocol's source of truth:** its tests write
+  `shared/protocol.fixtures.json` and the client's TypeScript tests check their
+  codec against it (`UPDATE_FIXTURES=1 cargo test -p daystar protocol`).
+- **The load test is Rust** (`tools/loadtest`, a Cargo workspace member): one
+  process, bots are tasks on `--workers` threads (default every core), with the
+  same options, CSV, Postgres logging, voice, AI chat (Ollama) and resumable
+  endless runs. `loadtest-web` (web UI) and `loadtest-runs` are its other
+  binaries. Gone with Bun: worker processes, `--bot-socket`, `--cluster`,
+  `--capacity`, and the GC and JavaScript heap columns.
+- Client tooling on Node: `npm install`, `npm run dev|build|test|typecheck`
+  (`node --test`); `package-lock.json` replaces `bun.lock`. `tools/smoothness.ts`
+  runs on Node.
+- Docker: `Dockerfile` builds the client with Node and the server with Rust into
+  a ~130 MB image (`daystar healthcheck`); `Dockerfile.loadtest` bundles the load
+  test binaries and the game server for runs without a target.
+- `.env.example` is now `example.env` and documents every variable the server
+  reads (server, capacity, cluster, Postgres, accounts). Every line is commented
+  out with an explanation, its default and an example: uncomment what you need.
+
+### Removed
+
+- **Cluster mode is postponed:** the agent, mesh, migration and supervisor
+  belonged to the Bun server and are not part of the Rust one; it will be built
+  again later (README, docs/cluster.md). `CLUSTER_*`, `SERVER_*`,
+  `WS_BACKPRESSURE_LIMIT`, `SNAPSHOT_TICK_HZ` and `SNAPSHOT_GROUPS` are no longer
+  read.
+
 ### Fixed
 
+- Load test: bots spent three quarters of their CPU zero-filling tungstenite's
+  128 KB read buffer before every socket read; they now use 8 KB (as the server
+  does) and turn Nagle off like the browser. At 6,000 bots their CPU fell about
+  7x, and on a laptop the server under test got faster too (less memory traffic
+  and heat next to it): earlier laptop measurements understate both servers.
 - Load test: a bot worker crashed (`InvalidStateError` in `promoteSpeakers`) when
   a room's host bot lost its socket under heavy load (seen at ~30,000 bots on a
   4-server cluster) and a speaker rejoined; the host now promotes only while its
   socket is open.
-
-### Changed
-
-- `.env.example` is now `example.env` and documents every variable the server
-  reads (server, capacity, cluster, Postgres, accounts). Every line is commented
-  out with an explanation, its default and an example: uncomment what you need.
 
 ## [0.2.0] - 2026-11-08
 

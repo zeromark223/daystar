@@ -1,31 +1,46 @@
 [package]
-name = "daystar-rs"
-version = "0.1.0"
-edition = "2024"
-description = "Daystar game server in Rust (standalone), for comparing with the Bun server"
-license = "MIT"
-publish = false
+name = "daystar"
+version = "0.3.0"
+description = "Daystar's game server: rooms, voice relay, accounts, and the web client"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "daystar"
+path = "src/main.rs"
 
 [dependencies]
 axum = "0.8.9"
 base64 = "0.23.1"
 bytes = "1.12.1"
 cpu-time = "1.0.0"
+deadpool-postgres = "0.15.0"
 futures-util = "0.3.34"
 hmac = "0.13.0"
-hyper = "1"
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "http1", "service"] }
+indexmap = "2"
 memory-stats = "1.2.0"
 rand = "0.10.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 sha2 = "0.11.0"
-tokio = { version = "1.53.2", features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros", "fs"] }
+tokio = { version = "1.53.2", features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros", "fs", "signal"] }
+tokio-postgres = "0.7"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "logging", "tls12"] }
 tokio-tungstenite = "0.29"
-
-[profile.release]
-lto = "thin"
-codegen-units = 1
+url = "2"
+uuid = { version = "1", features = ["v4"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.190"
+
+[dev-dependencies]
+url = "2"

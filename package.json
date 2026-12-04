@@ -1,29 +1,28 @@
 {
   "name": "daystar",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A meeting space in orbit: each person is a glowing star or planet around a shared sun. Move freely, chat.",
   "license": "MIT",
   "private": true,
   "type": "module",
   "engines": {
-    "bun": ">=1.4.2"
+    "node": ">=24"
   },
   "scripts": {
-    "dev": "concurrently -k -n server,client -c blue,green \"bun run dev:server\" \"bun run dev:client\"",
-    "dev:server": "bun --watch server/src/main.ts",
-    "dev:client": "bun --bun vite --config client/vite.config.ts",
-    "build": "bun --bun vite build --config client/vite.config.ts",
-    "start": "bun server/src/main.ts",
-    "typecheck": "tsc -p client && tsc -p server",
-    "test": "bun test",
-    "loadtest": "bun tools/loadtest.ts",
-    "loadtest:web": "bun tools/loadtest-web/server.ts",
-    "loadtest:runs": "bun tools/loadtest-db.ts",
-    "cluster": "CLUSTER_SERVERS=4 bun server/src/supervisor.ts",
-    "db:migrate": "bun server/src/db/migrate.ts"
+    "dev": "concurrently -k -n server,client -c blue,green \"npm run dev:server\" \"npm run dev:client\"",
+    "dev:server": "cargo run -p daystar",
+    "dev:client": "vite --config client/vite.config.ts",
+    "build": "vite build --config client/vite.config.ts",
+    "start": "cargo run --release -p daystar",
+    "typecheck": "tsc -p client",
+    "test": "npm run test:client && cargo test --workspace",
+    "test:client": "node --test \"shared/src/**/*.test.ts\" \"client/src/**/*.test.ts\"",
+    "loadtest": "cargo run --release -p loadtest --",
+    "loadtest:web": "cargo run --release -p loadtest --bin loadtest-web",
+    "loadtest:runs": "cargo run --release -p loadtest --bin loadtest-runs",
+    "smoothness": "node tools/smoothness.ts"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.2",
     "@types/node": "^26.6.2",
     "concurrently": "^10.0.5",
     "pixi.js": "^8.21.0",

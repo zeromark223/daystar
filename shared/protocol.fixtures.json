@@ -1,0 +1,521 @@
+{
+  "badClient": [
+    "",
+    "ff",
+    "0200",
+    "0203004142",
+    "03000000000008",
+    "0400000200",
+    "0606",
+    "060100",
+    "06",
+    "0700000002",
+    "0900",
+    "010000580000",
+    "0800000500000000000000000000"
+  ],
+  "client": [
+    {
+      "hex": "010300416e6e5706006b33795f2d41",
+      "message": {
+        "appearance": 87,
+        "hostKey": "k3y_-A",
+        "name": "Ann",
+        "t": "join"
+      }
+    },
+    {
+      "hex": "01080042c3a920f09f8c9f000000",
+      "message": {
+        "appearance": 0,
+        "hostKey": "",
+        "name": "Bé 🌟",
+        "t": "join"
+      }
+    },
+    {
+      "hex": "020600686920e29ca8",
+      "message": {
+        "t": "chat",
+        "text": "hi ✨"
+      }
+    },
+    {
+      "hex": "030d50864307",
+      "message": {
+        "dir": "north",
+        "moving": true,
+        "t": "move",
+        "x": 5123.25,
+        "y": 4321.5
+      }
+    },
+    {
+      "hex": "0300003f9c00",
+      "message": {
+        "dir": "south",
+        "moving": false,
+        "t": "move",
+        "x": 0.0,
+        "y": 9999.75
+      }
+    },
+    {
+      "hex": "04010201",
+      "message": {
+        "id": 513,
+        "role": "speaker",
+        "t": "set_role"
+      }
+    },
+    {
+      "hex": "04020000",
+      "message": {
+        "id": 2,
+        "role": "guest",
+        "t": "set_role"
+      }
+    },
+    {
+      "hex": "05ffff0400010203fa",
+      "message": {
+        "data": [
+          1,
+          2,
+          3,
+          250
+        ],
+        "seq": 65535,
+        "t": "voice"
+      }
+    },
+    {
+      "hex": "0605",
+      "message": {
+        "kind": 5,
+        "t": "react"
+      }
+    },
+    {
+      "hex": "07090001",
+      "message": {
+        "id": 9,
+        "t": "hand",
+        "up": true
+      }
+    },
+    {
+      "hex": "07090000",
+      "message": {
+        "id": 9,
+        "t": "hand",
+        "up": false
+      }
+    },
+    {
+      "hex": "080200513f02010061010062",
+      "message": {
+        "options": [
+          "a",
+          "b"
+        ],
+        "question": "Q?",
+        "t": "poll_start"
+      }
+    },
+    {
+      "hex": "09",
+      "message": {
+        "t": "poll_end"
+      }
+    },
+    {
+      "hex": "160301002c01ffff",
+      "message": {
+        "ids": [
+          1,
+          300,
+          65535
+        ],
+        "t": "who"
+      }
+    },
+    {
+      "hex": "18",
+      "message": {
+        "t": "gather"
+      }
+    },
+    {
+      "hex": "19",
+      "message": {
+        "t": "release"
+      }
+    }
+  ],
+  "note": "Written by `cargo test` from server-rs/src/protocol.rs (UPDATE_FIXTURES=1 rewrites it). The client's tests check its codec against every case.",
+  "server": [
+    {
+      "hex": "0a0200020001004913bb58010300416e6e07020000000002004913bb5805080042c3a920f09f8c9f0e0000286bee014d0000000200080042c3a920f09f8c9f100068656c6c6f2c20776f726c6420e29ca800b0877e69ab79421401efbeadde0e00546561206f7220636f666665653f0303005465610600436f6666656507004e6569746865720103030000000c000100286bee0500000002000200000003000800",
+      "message": {
+        "chat": [
+          {
+            "id": 77,
+            "name": "Bé 🌟",
+            "playerId": 2,
+            "text": "hello, world ✨",
+            "ts": 1764000000123.0
+          }
+        ],
+        "orbit": {
+          "now": 5,
+          "slots": [
+            {
+              "id": 2,
+              "slot": 0
+            },
+            {
+              "id": 3,
+              "slot": 8
+            }
+          ],
+          "start": 4000000000
+        },
+        "players": [
+          {
+            "appearance": 7,
+            "dir": "west",
+            "hand": 0,
+            "id": 1,
+            "moving": false,
+            "name": "Ann",
+            "role": "host",
+            "x": 1234.25,
+            "y": 5678.75
+          },
+          {
+            "appearance": 14,
+            "dir": "west",
+            "hand": 4000000000,
+            "id": 2,
+            "moving": true,
+            "name": "Bé 🌟",
+            "role": "guest",
+            "x": 1234.25,
+            "y": 5678.75
+          }
+        ],
+        "poll": {
+          "counts": [
+            3,
+            0,
+            12
+          ],
+          "id": 3735928559,
+          "open": true,
+          "options": [
+            "Tea",
+            "Coffee",
+            "Neither"
+          ],
+          "question": "Tea or coffee?"
+        },
+        "selfId": 2,
+        "snapshotHz": 20,
+        "t": "welcome"
+      }
+    },
+    {
+      "hex": "0a01000000000a0000",
+      "message": {
+        "chat": [],
+        "orbit": null,
+        "players": [],
+        "poll": null,
+        "selfId": 1,
+        "snapshotHz": 10,
+        "t": "welcome"
+      }
+    },
+    {
+      "hex": "0b03004913bb5801080042c3a920f09f8c9f150100000000",
+      "message": {
+        "player": {
+          "appearance": 21,
+          "dir": "west",
+          "hand": 0,
+          "id": 3,
+          "moving": false,
+          "name": "Bé 🌟",
+          "role": "speaker",
+          "x": 1234.25,
+          "y": 5678.75
+        },
+        "t": "player_joined"
+      }
+    },
+    {
+      "hex": "0c0300",
+      "message": {
+        "id": 3,
+        "t": "player_left"
+      }
+    },
+    {
+      "hex": "0d4d0000000200080042c3a920f09f8c9f100068656c6c6f2c20776f726c6420e29ca800b0877e69ab7942",
+      "message": {
+        "message": {
+          "id": 77,
+          "name": "Bé 🌟",
+          "playerId": 2,
+          "text": "hello, world ✨",
+          "ts": 1764000000123.0
+        },
+        "t": "chat"
+      }
+    },
+    {
+      "hex": "0e014b4051",
+      "message": {
+        "t": "correction",
+        "x": 4800.25,
+        "y": 5200.0
+      }
+    },
+    {
+      "hex": "0f22004f6e6c792074686520686f73742063616e2063686f6f736520737065616b6572732e",
+      "message": {
+        "message": "Only the host can choose speakers.",
+        "t": "error"
+      }
+    },
+    {
+      "hex": "1b0500506f6e672e",
+      "message": {
+        "t": "notice",
+        "text": "Pong."
+      }
+    },
+    {
+      "hex": "1002000100c25d1c4e06000200c25d1c4e07ff15cd5b0701010007000300090807010004004913bb5805080042c3a920f09f8c9f1c0000000000020005000600020001000002000502000200402a0d01030000000000020100020002000200000003000800",
+      "message": {
+        "hands": [
+          {
+            "hand": 17640000,
+            "id": 2
+          },
+          {
+            "hand": 0,
+            "id": 3
+          }
+        ],
+        "joined": [
+          {
+            "appearance": 28,
+            "dir": "west",
+            "hand": 0,
+            "id": 4,
+            "moving": true,
+            "name": "Bé 🌟",
+            "role": "guest",
+            "x": 1234.25,
+            "y": 5678.75
+          }
+        ],
+        "left": [
+          5,
+          6
+        ],
+        "players": [
+          {
+            "age": 0,
+            "dir": "east",
+            "id": 1,
+            "moving": true,
+            "x": 6000.5,
+            "y": 4999.0
+          },
+          {
+            "age": 255,
+            "dir": "north",
+            "id": 2,
+            "moving": true,
+            "x": 6000.5,
+            "y": 4999.0
+          }
+        ],
+        "pollCounts": [
+          1,
+          2
+        ],
+        "reactions": [
+          {
+            "id": 1,
+            "kind": 0
+          },
+          {
+            "id": 2,
+            "kind": 5
+          }
+        ],
+        "slots": [
+          {
+            "id": 2,
+            "slot": 0
+          },
+          {
+            "id": 3,
+            "slot": 8
+          }
+        ],
+        "t": "snapshot",
+        "time": 123456789,
+        "voice": [
+          {
+            "data": [
+              9,
+              8,
+              7
+            ],
+            "id": 1,
+            "seq": 7
+          }
+        ]
+      }
+    },
+    {
+      "hex": "10000000000000000000000000000000000000",
+      "message": {
+        "hands": [],
+        "joined": [],
+        "left": [],
+        "players": [],
+        "pollCounts": [],
+        "reactions": [],
+        "slots": [],
+        "t": "snapshot",
+        "time": 0,
+        "voice": []
+      }
+    },
+    {
+      "hex": "12020001",
+      "message": {
+        "id": 2,
+        "role": "speaker",
+        "t": "role"
+      }
+    },
+    {
+      "hex": "1310",
+      "message": {
+        "snapshotHz": 16,
+        "t": "rate"
+      }
+    },
+    {
+      "hex": "144501ffff02000100c25d1c4e040900c25d1c4e05",
+      "message": {
+        "from": 325,
+        "players": [
+          {
+            "dir": "south",
+            "id": 1,
+            "moving": true,
+            "x": 6000.5,
+            "y": 4999.0
+          },
+          {
+            "dir": "west",
+            "id": 9,
+            "moving": true,
+            "x": 6000.5,
+            "y": 4999.0
+          }
+        ],
+        "t": "view",
+        "to": 65535
+      }
+    },
+    {
+      "hex": "11",
+      "message": {
+        "t": "migrate"
+      }
+    },
+    {
+      "hex": "1501efbeadde0e00546561206f7220636f666665653f0303005465610600436f6666656507004e6569746865720003030000000c00",
+      "message": {
+        "poll": {
+          "counts": [
+            3,
+            0,
+            12
+          ],
+          "id": 3735928559,
+          "open": false,
+          "options": [
+            "Tea",
+            "Coffee",
+            "Neither"
+          ],
+          "question": "Tea or coffee?"
+        },
+        "t": "poll"
+      }
+    },
+    {
+      "hex": "170101004913bb58010300416e6e070000000000010f27",
+      "message": {
+        "missing": [
+          9999
+        ],
+        "players": [
+          {
+            "appearance": 7,
+            "dir": "west",
+            "hand": 0,
+            "id": 1,
+            "moving": false,
+            "name": "Ann",
+            "role": "guest",
+            "x": 1234.25,
+            "y": 5678.75
+          }
+        ],
+        "t": "players"
+      }
+    },
+    {
+      "hex": "1a0100000000e8030000c409000002000200000003000800",
+      "message": {
+        "active": true,
+        "now": 2500,
+        "seed": 0,
+        "slots": [
+          {
+            "id": 2,
+            "slot": 0
+          },
+          {
+            "id": 3,
+            "slot": 8
+          }
+        ],
+        "start": 1000,
+        "t": "orbit"
+      }
+    },
+    {
+      "hex": "1a00005ed0b2e8030000282300000000",
+      "message": {
+        "active": false,
+        "now": 9000,
+        "seed": 3000000000,
+        "slots": [],
+        "start": 1000,
+        "t": "orbit"
+      }
+    }
+  ]
+}

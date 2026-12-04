@@ -1,6 +1,9 @@
 # Cluster design
 
-Status: implemented on branch `scale-out` (fallback: `master`).
+Status: **postponed.** This was the Bun (TypeScript) server's cluster; the move
+to Rust (December 2026) dropped it, and it will be built again later. The design
+and its measurements stay here for that; the code is in git history (before the
+Rust switch). Paths below (`server/src/...`) refer to that code.
 
 ## Goal
 

@@ -4,7 +4,7 @@
 const STORE = "daystar-loadtest:";
 const POLL_MS = 1000;
 
-/** Columns of the results table (CSV names from tools/loadtest.ts) and their headings. */
+/** Columns of the results table (CSV names from tools/loadtest/src/run.rs) and their headings. */
 const COLUMNS = [
   ["time_s", "t s"],
   ["bots", "bots"],
@@ -14,9 +14,9 @@ const COLUMNS = [
   ["load", "load"],
   ["out_mbps", "out Mbps"],
   ["loop_p99_ms", "loop p99"],
+  ["late_p99_ms", "late p99"],
   ["tick_p99_ms", "tick p99"],
   ["rss_mb", "RSS MB"],
-  ["heap_mb", "heap MB"],
   ["move_p99_ms", "move p99"],
   ["gap_p99_ms", "gap p99"],
   ["chat_p99_ms", "chat p99"],
@@ -35,9 +35,8 @@ const CHARTS = [
   { key: "out_mbps", label: "Out", unit: " Mbps" },
   { key: "move_p99_ms", label: "Move p99", unit: " ms" },
   { key: "gap_p99_ms", label: "Snapshot gap p99", unit: " ms" },
-  { key: "loop_p99_ms", label: "Loop p99", unit: " ms" },
+  { key: "late_p99_ms", label: "Ticks late p99", unit: " ms" },
   { key: "rss_mb", label: "Server RSS", unit: " MB" },
-  { key: "heap_mb", label: "Server JS heap", unit: " MB" },
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -220,7 +219,7 @@ function renderCommand() {
   const args = Object.entries(effectiveOptions()).flatMap(([k, v]) =>
     v === true ? [`--${k}`] : [`--${k}`, /[\s"']/.test(v) ? JSON.stringify(v) : v],
   );
-  $("command").textContent = ["bun tools/loadtest.ts", ...args].join(" ");
+  $("command").textContent = ["cargo run --release -p loadtest --", ...args].join(" ");
 }
 
 function renderButtons() {

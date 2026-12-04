@@ -1,77 +1,70 @@
-# daystar-rs
+# daystar (server)
 
-The standalone Daystar game server ported to Rust, to compare languages on the
-same workload. It speaks the same binary protocol as `server/src/` (golden tests
-against frames produced by the TypeScript encoder), serves the same web client,
-and implements the same rules: rooms and host keys, roles and the speaker limit,
-voice relay with idle batching, chat, move validation, snapshot groups, the
-overcharge controller and area of interest. Not ported: cluster mode (agent,
-mesh, migration) and the A/B fixed schedules.
+Daystar's game server: rooms and their rules, voice relay, accounts, and the
+HTTP / WebSocket front that serves the built web client. One binary; the
+repository root is a Cargo workspace (this crate and `tools/loadtest`).
 
 ```bash
-bun run build                                   # the web client, as for the Bun server
-cargo run --release --manifest-path server-rs/Cargo.toml          # 1 thread
-RS_THREADS=0 cargo run --release --manifest-path server-rs/Cargo.toml   # all cores
-cargo test --release --manifest-path server-rs/Cargo.toml
-bun server-rs/fixtures/gen.ts                   # regenerate the protocol fixtures
+npm run build                          # the web client, into client/dist
+cargo run --release -p daystar         # http://localhost:3000
+cargo run --release -p daystar -- healthcheck   # exit 0 when /healthz answers
+cargo test -p daystar                  # database tests need PGHOST (else skipped)
 ```
 
-Environment: `PORT` (3000), `HOST` (0.0.0.0), `RS_THREADS` (1; 0 = all cores),
-`ROOM_SECRET`, `HEALTH_TOKEN`, `EGRESS_BUDGET_MBPS`, `CLIENT_DIR` (client/dist).
-`GET /api/health` has the same shape as the Bun server's, so `tools/loadtest.ts`
-works unchanged (`--target http://localhost:3000`).
+Configuration is the environment, or `.env` in the working directory; every
+variable is in [example.env](../example.env). Every player is a socket, so a file
+descriptor: on Linux and macOS the server raises its soft limit (`ulimit -n`,
+often 1024) to the hard limit at startup, and warns when that is still under
+20,000; raise the hard limit (`ulimit -Hn`, `/etc/security/limits.conf`) for
+bigger rooms. The load test's bots need the same.
 
-Every player is a socket, so a file descriptor. On Linux and macOS the server raises
-its soft limit (`ulimit -n`, often 1024) to the hard limit at startup, like Bun, and
-warns when that is still under 20,000; raise the hard limit (`ulimit -Hn`,
-`/etc/security/limits.conf`) for bigger rooms. The load test's bots need the same.
+## Layout
 
-## Docker and Coolify
+| File | |
+| --- | --- |
+| `room.rs` | a room as a pure state machine: joins, roles, chat, voice, snapshots, area of interest, reactions, hands, polls, orbit, seats. Time comes in as an argument and players are a `Peer` trait, so `room_tests.rs` runs it deterministically |
+| `registry.rs` | rooms by id, each in a task of its own fed by a channel; created by the first connection, gone with the last |
+| `http.rs` | routes, the WebSocket upgrade (by hand, so big frames go out fragmented), each socket's outbox and writer task, the static client |
+| `protocol.rs` | the binary protocol, and the **source of truth** for it (below) |
+| `auth/` | accounts: config, JWTs (HS256 access tokens, Authentik's RS256 id_tokens), the OIDC client, sessions in Postgres, routes |
+| `db.rs`, `migrations/` | Postgres pool, migrations (built into the binary, applied at startup under an advisory lock), throwaway test schemas |
+| `ticket.rs`, `host_key.rs` | join tickets and host keys (HMAC with `ROOM_SECRET`) |
+| `stats.rs`, `overcharge.rs` | `/api/health`'s samples, and lowering the snapshot rate when the server runs hot |
+| `space.rs`, `aoi.rs`, `orbit.rs`, `poll.rs`, `audience.rs`, `constants.rs` | the world's rules, as in `shared/src` |
 
-`Dockerfile.rust` (at the repository root, because the build also needs `client/`
-and `shared/`) builds the web client (Bun) and the server (Rust) into a ~120 MB
-image:
+## The protocol in two languages
+
+The client stays TypeScript (`shared/src/protocol.ts`), the server is Rust. To
+keep them in step without generated code, Rust is the reference: its tests write
+example frames of every message (and frames that must be refused) to
+`shared/protocol.fixtures.json`, and `shared/src/protocol.fixtures.test.ts`
+checks that the TypeScript codec decodes each to the same message and encodes it
+back to the same bytes. After changing the protocol:
 
 ```bash
-docker build -f Dockerfile.rust -t daystar-rs .
-docker run -p 3000:3000 -e ROOM_SECRET=... -e HEALTH_TOKEN=... daystar-rs
+UPDATE_FIXTURES=1 cargo test -p daystar protocol   # rewrite the fixtures
+npm run test:client                                # does the client agree?
 ```
 
-On Coolify: a new application from this repository with the **Dockerfile** build
-pack, base directory `/` and Dockerfile location `/Dockerfile.rust`, port 3000.
-Set `ROOM_SECRET`, `HEALTH_TOKEN`, and `RS_THREADS` (1 to compare with the Bun
-server, 0 for every core of the VM); `EGRESS_BUDGET_MBPS` as for the Bun server.
-The image's health check runs `daystar-rs healthcheck` (GET /healthz), and the
-same `tools/loadtest.ts --target https://...` command tests it.
+Without `UPDATE_FIXTURES`, a stale fixtures file fails `cargo test`.
 
 ## Design
 
 - **One task per room** owns all of its state (no locks). Connections send it
   events over a channel; it drains them in batches and ticks on its own clock.
-- **One writer task per connection.** A room encodes a snapshot once into `Bytes`
-  (reference-counted, no copies) and pushes it into each recipient's outbox; the
-  writer sends everything queued, then flushes once. A full outbox drops frames,
-  like Bun's backpressure limit.
-- `RS_THREADS=1` runs everything on a tokio `current_thread` runtime, the fair
-  comparison with Bun's single JavaScript thread. More threads spread the
-  per-socket work (framing, syscalls) over cores; the room logic stays on one.
+  Rooms spread over every core (`RS_THREADS` caps the threads).
+- **A writer task per socket** drains an outbox of 512 frames; a client that
+  stops reading loses frames past that (it recovers missed players with `who`)
+  rather than holding the room up. Snapshots are built once per group and shared
+  (`Bytes` is reference counted).
+- Frames above 8 KB (a big room's welcome) go out in 8 KB fragments, so a socket's
+  write buffer never grows to the size of the largest frame it ever sent.
+- Accounts are off without `OIDC_ISSUER`. Access tokens and join tickets use the
+  TypeScript server's exact formats, so signed-in sessions carried over.
+- Postgres is reached without TLS: `PGSSLMODE` disable or prefer.
+- No cluster: it is postponed (see the main README).
 
-## Things that mattered
+## Docker and Coolify
 
-- `TCP_NODELAY` on every socket (uWebSockets sets it): without it Nagle held
-  small frames and added ~13 ms to the median move latency.
-- Draining queued events in a batch instead of one `select!` per event: the
-  first version fell behind at 9,000 players while its CPU was not even busy.
-- Not yielding between those batches: on a single thread a room that yields waits
-  behind thousands of socket tasks, and at 9,000 players joins and ticks stalled
-  (snapshots 600 ms apart). The writers were never the problem: `/api/health`
-  reports `droppedFrames` (outbox full) and `outboxAvg` (frames waiting per send),
-  and both stayed near zero.
-- Small WebSocket buffers, and **fragmenting frames above 8 KB**: the library
-  keeps each socket's write buffer at the size of the largest frame it ever
-  wrote, and `welcome` lists the whole room, so unfragmented welcomes cost
-  ~N²/2 x 25 B of memory (2-3 GB at 13,000 players). Now ~25 KB per socket.
-
-## Results
-
-See "Rust port" in the main README.
+The root `Dockerfile` builds the client (Node) and this server (Rust) into a small
+image; see the main README, "Deploy (Coolify)".

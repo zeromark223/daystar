@@ -1,9 +1,14 @@
 # Dockerfile.loadtest's own ignore list: BuildKit reads <Dockerfile>.dockerignore
-# instead of .dockerignore (the app image's, which drops tools/).
+# instead of .dockerignore (the game server image's).
 *
-!package.json
-!shared/src
-!server/src
-!tools/loadtest*.ts
-!tools/voice
-!tools/loadtest-web
+!Cargo.toml
+!Cargo.lock
+!server-rs
+!tools/loadtest
+!tools/voice/*.ogg
+!tools/loadtest-web/templates.json
+!tools/loadtest-web/index.html
+!tools/loadtest-web/app.js
+!tools/loadtest-web/style.css
+server-rs/target
+server-rs/fixtures

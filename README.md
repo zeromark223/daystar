@@ -7,34 +7,40 @@ The world is drawn entirely in code with PixiJS (no image assets).
 
 ## Quick start
 
-Daystar runs on [Bun](https://bun.sh) (1.4.2 or newer); install it first.
+The server is Rust ([rustup](https://rustup.rs), 1.88 or newer); the web client is
+TypeScript built with [Node.js](https://nodejs.org) 24 or newer.
 
 ```bash
 git clone https://github.com/zeromark223/daystar && cd daystar
-bun install          # dependencies (Vite, PixiJS, TypeScript)
-bun run build        # builds the web client into client/dist
-bun start            # http://localhost:3000
+npm install          # client dependencies (Vite, PixiJS, TypeScript)
+npm run build        # builds the web client into client/dist
+npm start            # cargo run --release -p daystar: http://localhost:3000
 ```
 
-The built client is not committed, so `bun start` on a fresh clone without
-`bun run build` shows an "Almost there" page instead of the game.
+The built client is not committed, so `npm start` on a fresh clone without
+`npm run build` shows an "Almost there" page instead of the game.
 
 ## Stack
 
 - **Client:** PixiJS v8 + Vite (TypeScript)
-- **Server:** Bun (`Bun.serve`, native WebSockets and topic pub/sub), TypeScript
-  executed directly; it also serves the built client. The project is Bun-only
-  (runtime, package manager, tests and tooling).
+- **Server:** Rust (tokio, axum, tokio-tungstenite), in `server-rs/`; it also
+  serves the built client. Each room is a task of its own, so rooms and sockets
+  use every core. Moved from Bun to Rust in December 2026 (see "Rust port").
+- **Tools:** the load test, its web UI and run history are Rust too
+  (`tools/loadtest/`); only the smoothness probe stays TypeScript, since it replays
+  the client's own drawing code. TypeScript runs on Node (tests: `node --test`).
 - **Transport:** WebSocket only, binary frames throughout — a schema-driven encoder
   (`shared/src/binary/schema.ts`) lays out every message; see `shared/src/protocol.ts`
 
 ## Develop
 
 ```bash
-bun install
-bun run dev          # server on :3000 (watch) + Vite on :5173 (proxies /ws)
+npm install
+npm run dev          # server on :3000 (cargo run) + Vite on :5173 (proxies /ws)
+npm test             # client and protocol tests (node --test), then cargo test
 ```
 
+The server reads `.env` from the working directory (see [example.env](example.env)).
 Open http://localhost:5173 and create a room: you become its host and land on
 `/r/<room-id>`. Share that URL to invite others. Add `?debug` to expose the game,
 voice player and microphone objects in the console.
@@ -48,8 +54,8 @@ with a self-signed certificate instead (standalone mode only):
 ```bash
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=daystar-dev" \
   -addext "subjectAltName=IP:192.168.1.20" -keyout dev-key.pem -out dev-cert.pem
-bun run build
-TLS_CERT=dev-cert.pem TLS_KEY=dev-key.pem bun start
+npm run build
+TLS_CERT=dev-cert.pem TLS_KEY=dev-key.pem npm start
 ```
 
 Replace the IP with your machine's LAN IP, open `https://<that-ip>:3000` on the phone
@@ -58,22 +64,24 @@ and accept the certificate warning. (Chrome also has the
 
 ## Cluster
 
-`bun run cluster` starts an agent (`:3000`) and 4 game servers (`:3001`–`:3004`);
-clients ask the agent where to connect, rooms can span servers, and overloaded
-servers hand players over. Design, configuration and Coolify setup:
-[docs/cluster.md](docs/cluster.md). A one-page overview for non-developers:
-[docs/architecture/index.html](docs/architecture/index.html) (open it in a browser). The Docker image runs standalone unless
-`CLUSTER_SERVERS` is set. Measured: rooms that fit on one server scale well; a
-room spanning servers pays heavily for the mesh (Capacity, "Many rooms, and the
-cluster"). A shard-based replacement is under consideration (docs/todo.md).
+**Postponed.** The cluster (an agent plus game servers meshed together, rooms
+spanning servers, overloaded servers handing players over) belonged to the Bun
+server and was dropped in the move to Rust; we will build it again later. The
+design and what was measured stay for that: [docs/cluster.md](docs/cluster.md), the
+overview [docs/architecture/index.html](docs/architecture/index.html), Capacity,
+"Many rooms, and the cluster", and the shard-based idea in docs/todo.md. Meanwhile
+one server uses every core of its machine.
 
 ## Layout
 
 ```
-shared/src/     protocol, appearances, world rules (used by client and server)
-server/src/     game server (main.ts), rooms, agent/, cluster/ (tickets, mesh), supervisor.ts
+server-rs/      game server: rooms (room.rs), protocol.rs (the wire format's source of truth),
+                http.rs (routes, WebSockets), registry.rs (a task per room), auth/, migrations/
+shared/src/     protocol, appearances, world rules for the client (TypeScript)
+shared/protocol.fixtures.json   frames written by the Rust tests, checked by the TS tests
 client/src/     lobby, chat UI, Pixi game (camera, avatars, input)
-tools/          load test
+tools/loadtest/ load test, its web UI server and run history (Rust)
+tools/          loadtest-web/ (the UI's page), voice/ (Opus samples), smoothness.ts
 ```
 
 ## The world
@@ -112,8 +120,7 @@ Optional, and never needed by guests: log in with [Authentik](https://goauthenti
 (OIDC code flow with PKCE), which handles passwords, social logins and SSO;
 Daystar keeps its own sessions in Postgres. Off unless `OIDC_ISSUER` is set; the
 variables are in [example.env](example.env), and the server applies the
-database migrations (`server/src/db/migrations/`) at startup, or
-`bun run db:migrate`. In a cluster the agent serves accounts.
+database migrations (`server-rs/migrations/`, built into the binary) at startup.
 
 - **Sessions:** a short-lived access JWT (`ds_at`, 15 min) and a refresh token
   (`ds_rt`, 30 days, only its hash stored), both HttpOnly cookies.
@@ -121,9 +128,8 @@ database migrations (`server/src/db/migrations/`) at startup, or
   for tabs racing) revokes every token of that login. `POST /api/auth/logout`
   revokes them and returns Authentik's end-session URL.
 - **In the room:** `/api/join` reads the access cookie and signs the account
-  (`{ id, ev }`) into a 30 s ticket for the WebSocket: the agent's player ticket
-  in a cluster, a join ticket signed with `ROOM_SECRET` standalone (guests get
-  none and connect as before). The server keeps it on the player, never sending
+  (`{ id, ev }`) into a 30 s join ticket for the WebSocket, signed with
+  `ROOM_SECRET` (guests get none and connect as before). The server keeps it on the player, never sending
   it to anyone; the client refreshes the session first when it is about to expire.
 - **Hosts and speakers keep their seat:** a room remembers the role each
   signed-in account holds (host or speaker) while it is connected and for 10
@@ -138,7 +144,7 @@ database migrations (`server/src/db/migrations/`) at startup, or
 - **WebSocket Origin check:** an upgrade whose `Origin` is neither the server's
   own host nor `PUBLIC_URL` is refused (403), so another site's page cannot open
   a socket as its visitor. No `Origin` (bots, tools) passes.
-- **Tests** run against a fake OIDC provider (`server/src/auth/fake-oidc.ts`) and
+- **Tests** run against a fake OIDC provider (`server-rs/src/auth/tests.rs`) and
   the database in `.env`, each in a throwaway schema; without `PGHOST` the
   database tests are skipped.
 
@@ -156,7 +162,6 @@ database migrations (`server/src/db/migrations/`) at startup, or
   one. The server counts from positions it already has (twice a second, sent only
   when counts change). Only players who moved since the poll started count, so
   nobody votes by spawning inside a planet. The host ends the poll to show the result.
-- In cluster mode reactions, hands and polls are mirrored between servers like roles.
 - **Gather (orbit mode):** the host gathers everyone around the sun. The server
   gives each player a seat (speakers on a stage ring next to the sun, everyone else
   on rings outward, outer rings turning slower) and the moment it started; where a
@@ -205,6 +210,9 @@ database migrations (`server/src/db/migrations/`) at startup, or
   browser remembers (local storage); ⚙ Settings → Replay tutorial shows it again.
 
 ## Capacity
+
+These figures were measured with the Bun (TypeScript) server, one core each,
+before the move to Rust; the Rust server's own figures are still to be measured.
 
 **2,800 CCU stable in one room on one core of a Xeon E5-2680 v4** (a Coolify VM on
 Proxmox), with area of interest, using ~200 Mbps of egress. Bots ran on a separate
@@ -262,7 +270,7 @@ Rooms of a fixed size instead of one room, then the same on a local 4-server
 cluster, each server pinned to its own core (its SMT sibling left idle), bots on
 other cores, over loopback. Scenario as above (20% walking, no chat), with real
 Opus voice in every room. Runs 3-5 are in the load test database
-(`bun run loadtest:runs`).
+(`npm run loadtest:runs`).
 
 **One server, one core** (laptop, Ryzen AI 7 350, Linux; rooms of 100, a host and
 a speaker talking in turns; steps of 30 s):
@@ -340,10 +348,10 @@ bots on the same machine:
 
 ## Rust port: how much does the language matter?
 
-[`server-rs/`](server-rs/README.md) is the standalone server ported to Rust (tokio):
-same protocol, rules and features as of October 2026, no cluster mode. It is kept
-as a benchmark and no longer follows the protocol: it predates raised hands,
-reactions and polls, so today's client does not work with it. Same laptop (Ryzen AI 7 350,
+In October 2026 the standalone server was ported to Rust (tokio) as a benchmark;
+in December 2026 it became the server, caught up with every feature (raised hands,
+reactions, polls, orbit, seats by account, accounts) and the Bun server was
+retired. The comparison that led there (the Rust server of October). Same laptop (Ryzen AI 7 350,
 Linux), same load test (one room, a host and two speakers, 20% walking, area of
 interest, 10 Hz per player from 2,000 players), bots on the same machine:
 
@@ -475,18 +483,32 @@ What we learned:
   per second in a 5,000-player room used to be 250,000 extra sends per second; now
   they add a few bytes to the frames each player gets anyway. A newcomer's welcome
   still goes out at once.
-- **Overcharge** (`server/src/overcharge.ts`): when the server runs hot, every room
-  sends fewer snapshots per player, 2 Hz at a time (20, 18, ... 10), and climbs back
-  when there is room again. The load score is the highest of event loop p99 / 50 ms,
-  CPU / one core and, if `EGRESS_BUDGET_MBPS` is set, outgoing traffic / that budget;
-  it steps down after 5 s at 0.75 or more, and back up only when the higher rate is
-  predicted to stay under 0.65 for 10 s. Rooms of 2,000+ players on one server are
-  capped at 10 Hz. The client's drawing delay follows the snapshot rate (see above).
-  The capacity figures above were measured before this.
+- **Overcharge** (`server-rs/src/overcharge.rs`): when the server runs hot, rooms
+  send fewer snapshots per player (20 down to 10 a second), the costliest rooms
+  first. The server watches what players feel rather than CPU: how late room ticks
+  start (p95, weighted by the players each serves; hot above 10 ms), how busy the
+  runtime's threads are (tokio's busy time; hot above 92%) and, if
+  `EGRESS_BUDGET_MBPS` is set, outgoing traffic (hot above 90% of it). After 2 hot
+  seconds it sets a **room budget** just under the share of a thread the costliest
+  room's ticks use; after 10 calm seconds it raises the budget by a quarter. Each
+  room times its own ticks and, since their cost is about proportional to the
+  rate, picks the even rate that fits the budget at once (a 20 Hz room over budget
+  can drop straight to 12), climbing back 2 Hz at a time. Small rooms cost little
+  and keep 20 Hz while a big one slows. Rooms of 2,000+ players stay capped at
+  10 Hz. The client's drawing delay follows the snapshot rate (see above).
+  `/api/health` reports `tickLateP95Ms`/`tickLateP99Ms`, `busy`, `roomBudget` and
+  the player-weighted `snapshotHz`; the load test judges a server by its late ticks
+  (`late p99` over 50 ms) when it reports them, by the loop probe otherwise.
+  Ryzen AI 7 350, rooms of 1,000 (a host and a speaker each, 20% walking, no chat,
+  60 s per step, bots on the other cores; December 2026): Rust with one thread on
+  one P-core and Bun on two (its JavaScript thread plus GC) both meet every target
+  up to 10,000 players and fail at 12,000; Rust with two threads on two P-cores
+  still meets every target at 16,000 (10 Hz, move p99 86 ms, voice p99 115 ms,
+  CPU 136%).
 - Rooms live in memory and disappear when the last socket closes; each keeps the
   last 100 chat messages.
 - **Missed joins:** when a socket stops reading (a phone in the background, a weak
-  network) and more than `WS_BACKPRESSURE_LIMIT` (16 MB) waits for it, Bun drops
+  network) and its outbox holds 512 frames waiting, the server drops further
   frames to it while the connection stays open. A dropped snapshot can hold a join,
   and that player would then move around in later snapshots unnamed and unseen. The
   client spots ids it does not know in snapshots and `view`s and asks the server
@@ -498,25 +520,27 @@ What we learned:
 ## Load testing
 
 ```bash
-bun tools/loadtest.ts --steps 500,1000,2000 --room-size 20
+cargo build --release -p daystar      # the server the load test spawns
+npm run loadtest -- --steps 500,1000,2000 --room-size 20
 ```
 
 Spawns a server, ramps up bot players that walk non-stop and chat, and prints per
 step: server players, CPU, event loop utilization and delay (read from the server's
 `/api/health`), snapshot arrival gaps, chat round-trip and bandwidth. `--room-size 0` puts everyone in one
-room. `bun tools/loadtest.ts --help` lists all options. (`bun run loadtest …` also works
-on Linux and macOS; on Windows call the file directly, since Bun's script shell can
-drop flags there.)
+room. `npm run loadtest -- --help` lists all options (`npm run loadtest` is
+`cargo run --release -p loadtest --`). It spawns `daystar` from the same `target/`
+folder (or `DAYSTAR_BIN`); `--target` tests a running server instead. Bots are
+tasks on `--workers` threads (default: every core).
 
 To fill a room you host (e.g. to try Gather with a crowd), give its invite link or
-id: `bun tools/loadtest.ts --target https://meet.example.com --room https://meet.example.com/r/<room> --max 200 --moving 0.2 --chat-every 0`.
+id: `npm run loadtest -- --target https://meet.example.com --room https://meet.example.com/r/<room> --max 200 --moving 0.2 --chat-every 0`.
 
 `--max` finds the knee faster than steps: bots keep arriving at `--ramp` per second
 up to the maximum, then stay `--hold` seconds, with a row every `--report-every`
 seconds (default 5) and a closing summary of the last row that met every target:
 
 ```bash
-bun tools/loadtest.ts --target https://meet.example.com --max 5000 --ramp 50 --hold 60 \
+npm run loadtest -- --target https://meet.example.com --max 5000 --ramp 50 --hold 60 \
   --report-every 5 --room-size 0 --moving 0.2 --chat-every 0 --speakers 3
 ```
 
@@ -533,42 +557,38 @@ an unreachable database only prints a warning. Ctrl+C stops a run cleanly (it is
 saved as `stopped`); a second Ctrl+C quits at once.
 
 ```bash
-bun run loadtest:runs        # the 25 latest runs
-bun run loadtest:runs 12     # the rows of run 12
+npm run loadtest:runs        # the 25 latest runs
+npm run loadtest:runs 12     # the rows of run 12
 ```
 
 To test a deployed server from this machine, point it at the public URL. Server
 columns come from its `/api/health`; if the server sets `HEALTH_TOKEN`, pass it:
 
 ```bash
-bun tools/loadtest.ts --target https://meet.example.com --health-token $TOKEN --steps 200,500,1000 --room-size 20
-bun tools/loadtest.ts --last               # same options again
-bun tools/loadtest.ts --last --hold 60     # same, with one option changed
+npm run loadtest -- --target https://meet.example.com --health-token $TOKEN --steps 200,500,1000 --room-size 20
+npm run loadtest -- --last               # same options again
+npm run loadtest -- --last --hold 60     # same, with one option changed
 ```
 
-`heap MB` is the server's JavaScript heap next to its `RSS MB` (to tell a leak in
-the game's own objects from the runtime holding more memory), and `close codes`
-says how dropped bots were dropped: `1006` is a connection lost without a close frame
+`close codes` says how dropped bots were dropped: `1006` is a connection lost without a close frame
 (network, proxy), `timeout` a bot that got no welcome within 15 s of opening its
 socket (a stalled handshake; it closes and retries, as the client does after 10 s),
 other codes are the server (or a proxy) closing it. Bots stand
 still while the host has everyone in orbit, as the client does.
 
-A spawned server runs with `BUN_JSC_logGC` so the `gc/s` and `gc max ms` columns are
-filled (they show `-` with `--target`). `tick p99` is the
-time a room tick spends encoding and sending its snapshot (the budget at 20 Hz is 50 ms).
+`tick p99` is the time a room tick spends encoding and sending its snapshot (the budget at 20 Hz is 50 ms).
 
 Bots are kept cheap so they can share a machine with the server: only one in ten
 (`--measure-share`, default 0.1) times its moves, snapshot gaps and voice, the rest
-only count frames, and none of them decodes the whole room in `welcome`. At 9,000
-bots that cut their CPU per MB received by about 35%.
+only count frames (scanning snapshots in place), and none of them decodes the whole
+room in `welcome`.
 
 With server and bots on one machine, the `srv CPU` column understates a busy
 server: loopback network processing runs as softirq on the server's core and is not
 part of its CPU time (a core can be saturated while the column reads ~70%).
 
 `--last` reads `.loadtest-last.json` (git-ignored; it stores the token in plain text). Instead of `--health-token`, you can put `HEALTH_TOKEN=…` in a
-git-ignored `.env` file at the repo root; Bun loads it and the load test uses it.
+git-ignored `.env` file at the repo root; the load test reads it.
 
 Bots use rooms named `<room-prefix>-all` / `<room-prefix>-0..n` (default `load`).
 
@@ -581,7 +601,7 @@ frame to a bot receiving it through the server (before the client's playout dela
 `voice rx` is the share of expected frames that arrived. `--chat-every 0` turns chat off.
 
 ```bash
-bun tools/loadtest.ts --target https://meet.example.com --health-token $TOKEN \
+npm run loadtest -- --target https://meet.example.com --health-token $TOKEN \
   --steps 200,400,600,800 --room-size 0 --moving 0.2 --chat-every 0 --speakers 3
 ```
 
@@ -597,7 +617,7 @@ The same load test can run as a small web app: pick a scenario in the browser, s
 it, watch the rows and charts live, stop it, download its CSV.
 
 ```bash
-LOADTEST_TOKEN=pick-a-secret bun run loadtest:web    # http://localhost:3100
+LOADTEST_TOKEN=pick-a-secret npm run loadtest:web    # http://localhost:3100
 ```
 
 Built-in templates cover the usual runs (smoke test, step ramp, continuous ramp,
@@ -646,7 +666,8 @@ cores than the game server it tests.
 
 ## Deploy (Coolify)
 
-Build from the `Dockerfile` (Bun). The container listens on `PORT` (default 3000) and
+Build from the `Dockerfile` (the web client built with Node, the server with Rust;
+the image holds only the server binary and the client). The container listens on `PORT` (default 3000) and
 exposes `GET /healthz` (plain liveness) and `GET /api/health` (JSON load stats: rooms,
 players, CPU, event loop, memory, last 5 minutes of 1 s samples). Set `HEALTH_TOKEN`
 to require `Authorization: Bearer <token>` on `/api/health` in production. WebSockets go through the normal HTTP proxy on `/ws`.
@@ -655,9 +676,9 @@ host); when unset, each start generates one and prints it in the log.
 Set `EGRESS_BUDGET_MBPS` to the outgoing bandwidth the server may use (e.g. a bit under
 the link's capacity) so the overcharge lowers snapshot rates before the link saturates.
 Set `ROOM_SECRET` (any long random string) so hosts keep their rooms across restarts
-(a cluster uses `CLUSTER_SECRET` for this). `WS_BACKPRESSURE_LIMIT` (bytes, default
-16 MB) is how much unsent data a socket may hold before Bun drops frames to it. The
-microphone needs HTTPS.
+The server uses every core (`RS_THREADS` to cap it). With accounts on, Postgres
+is reached without TLS (`PGSSLMODE` disable or prefer): keep it on a private
+network. The microphone needs HTTPS.
 
 ## License
 

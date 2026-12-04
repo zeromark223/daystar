@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["server-rs", "tools/loadtest"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Key generation and signing in tests are painfully slow unoptimized.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.crypto-primes]
+opt-level = 3
+[profile.dev.package.rsa]
+opt-level = 3

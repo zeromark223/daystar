@@ -1,29 +1,37 @@
-# The load test with its web UI (tools/loadtest-web): the bots run in this
-# container, the browser drives them. Build: docker build -f Dockerfile.loadtest .
+# syntax=docker/dockerfile:1
+# The load test with its web UI (tools/loadtest): the bots run in this container,
+# the browser drives them. Build: docker build -f Dockerfile.loadtest .
 # Point it at a server with LOADTEST_TARGET (or the Target field in the UI); with
-# no target it spawns a server in here.
-FROM oven/bun:1.4.2-alpine
-# tini as PID 1: forwards signals and reaps the bot and server processes a run spawns.
-RUN apk add --no-cache tini
+# no target it spawns the game server bundled in here.
+
+FROM rust:1-slim-bookworm AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY server-rs server-rs
+COPY tools/loadtest tools/loadtest
+COPY tools/loadtest-web/templates.json tools/loadtest-web/templates.json
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked -p daystar -p loadtest \
+ && mkdir /out && cp target/release/daystar target/release/loadtest target/release/loadtest-web target/release/loadtest-runs /out/
+
+FROM debian:bookworm-slim
 WORKDIR /app
 # LOADTEST_TOKEN guards the UI (one is made up and logged if unset); HEALTH_TOKEN
 # is the target's /api/health token. Set both as secrets, not here. OLLAMA_URL
 # (and OLLAMA_MODEL, default llama3.1:8b) turn on AI chat (--chat-source ai).
-ENV NODE_ENV=production \
-    LOADTEST_PORT=3100
-COPY package.json ./
-COPY shared/src shared/src
-# For runs without a target, which spawn a server in the container.
-COPY server/src server/src
-COPY tools/loadtest*.ts tools/
-COPY tools/voice tools/voice
-COPY tools/loadtest-web tools/loadtest-web
+ENV LOADTEST_PORT=3100 \
+    LOADTEST_ROOT=/app \
+    DAYSTAR_BIN=/app/bin/daystar
+COPY --from=build /out /app/bin
+COPY tools/voice/*.ogg tools/voice/
+COPY tools/loadtest-web/index.html tools/loadtest-web/app.js tools/loadtest-web/style.css tools/loadtest-web/
 # Each run's CSV goes here, and active-run.json, the endless run (e.g. a demo
 # crowd) to start again after a restart. Mount a volume here to keep them across
 # redeploys too.
-RUN mkdir loadtest-logs && chown bun:bun loadtest-logs
-USER bun
+RUN mkdir loadtest-logs && chown 65534:65534 loadtest-logs
+USER 65534
 EXPOSE 3100
-HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://127.0.0.1:3100/healthz || exit 1
-ENTRYPOINT ["/sbin/tini", "--"]
-CMD ["bun", "tools/loadtest-web/server.ts"]
+HEALTHCHECK --interval=30s --timeout=3s CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3100 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ok <&3"]
+# One process: bots are tasks, a spawned server is killed with its run.
+CMD ["/app/bin/loadtest-web"]
