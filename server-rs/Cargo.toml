@@ -25,6 +25,7 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "http1", "service"] }
 indexmap = "2"
 memory-stats = "1.2.0"
+mimalloc = "0.1"
 rand = "0.10.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rsa = { version = "0.10", features = ["pkcs1v15"] }

@@ -17,6 +17,11 @@ use rand::RngExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// mimalloc: frames, snapshots and their Bytes are allocated and freed by the
+/// thousand every tick, across threads; it beats the system allocator at that.
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
