@@ -53,6 +53,8 @@ Notable changes to Daystar. The format follows
   - mimalloc as the allocator: 82%.
   - FxHash for the room's maps of player ids, and Vecs indexed by map cell for
     its viewers and grid: 74%.
+  - One idle check per socket instead of a timeout around every read: no change
+    measurable here (bots send little), 74-78% before and after.
 - **Overcharge by what players feel, room by room:** the server slows rooms
   down when room ticks start late (p95 over 10 ms) or the runtime's threads are
   busy (over 92%), not by process CPU and the loop probe; it sets a budget per

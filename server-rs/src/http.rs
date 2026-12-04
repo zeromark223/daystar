@@ -348,15 +348,29 @@ async fn connection(
         }
     });
 
+    // A client silent for IDLE is gone. Checked every quarter of it rather than
+    // with a timer per read: one timer for the socket's life, not one per frame.
+    let mut last_heard = tokio::time::Instant::now();
+    let mut check = tokio::time::interval_at(last_heard + IDLE / 4, IDLE / 4);
     loop {
-        match tokio::time::timeout(IDLE, stream.next()).await {
-            Ok(Some(Ok(Message::Binary(data)))) => {
-                if events.send(Event::Frame { conn, data }).is_err() {
+        tokio::select! {
+            frame = stream.next() => {
+                last_heard = tokio::time::Instant::now();
+                match frame {
+                    Some(Ok(Message::Binary(data))) => {
+                        if events.send(Event::Frame { conn, data }).is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(_)) => {} // text, pings and pongs: still alive
+                }
+            }
+            _ = check.tick() => {
+                if last_heard.elapsed() >= IDLE {
                     break;
                 }
             }
-            Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
-            Ok(Some(Ok(_))) => {} // text, pings and pongs: still alive
         }
     }
     let _ = events.send(Event::Close { conn });
