@@ -58,6 +58,8 @@ Notable changes to Daystar. The format follows
   - Rooms tally what they send and report it once a second, instead of every
     frame adding to shared atomic counters: 76-77% on two threads (the shared
     cache line costs more with more threads).
+  - Each cell's viewers keep their peer and snapshot group, so flush looks no
+    player up per viewer: 77%, no change after FxHash.
 - **Overcharge by what players feel, room by room:** the server slows rooms
   down when room ticks start late (p95 over 10 ms) or the runtime's threads are
   busy (over 92%), not by process CPU and the loop probe; it sets a budget per

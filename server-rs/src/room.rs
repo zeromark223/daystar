@@ -191,6 +191,13 @@ struct OrbitMode {
     homes: FxHashMap<u16, (f64, f64, Dir)>,
 }
 
+/// A viewer filed under its cell, with what flush needs to send to it (no
+/// lookup in `players` per viewer and snapshot).
+struct Viewer {
+    peer: Arc<dyn Peer>,
+    group: usize,
+}
+
 struct Conn {
     peer: Arc<dyn Peer>,
     player: Option<u16>,
@@ -220,7 +227,7 @@ pub struct Room {
     /// The groups' pending sets differ (after a 2-group tick); they are flushed separately.
     diverged: bool,
     /// Players by the map cell they view from (indexed by cell): one snapshot per cell and group.
-    viewers: Vec<FxIndexSet<u16>>,
+    viewers: Vec<FxIndexMap<u16, Viewer>>,
     /// Every player by map cell (indexed by cell, in no order), to find who is in view.
     grid: Vec<Vec<u16>>,
     /// Players still owed a fresh view after a release.
@@ -281,7 +288,7 @@ impl Room {
             ticks: 0,
             pending: [Pending::default(), Pending::default()],
             diverged: false,
-            viewers: (0..CELLS).map(|_| FxIndexSet::default()).collect(),
+            viewers: (0..CELLS).map(|_| FxIndexMap::default()).collect(),
             grid: vec![Vec::new(); CELLS],
             fresh_views_due: FxIndexSet::default(),
             poll: None,
@@ -492,7 +499,7 @@ impl Room {
         self.players.insert(id, player);
         self.file(id);
         self.group_sizes[group] += 1;
-        self.viewers[cell as usize].insert(id);
+        self.view_from(id, cell);
         self.remember(id);
         self.ticking = true;
         if let Some(stats) = &self.opts.stats {
@@ -1177,6 +1184,12 @@ impl Room {
         }
     }
 
+    fn view_from(&mut self, id: u16, cell: u16) {
+        let p = &self.players[&id];
+        let viewer = Viewer { peer: p.peer.clone(), group: p.group };
+        self.viewers[cell as usize].insert(id, viewer);
+    }
+
     fn remove_viewer(&mut self, id: u16) {
         let cell = self.players[&id].cell;
         self.viewers[cell as usize].shift_remove(&id);
@@ -1193,7 +1206,7 @@ impl Room {
         }
         self.remove_viewer(id);
         self.players[&id].cell = cell;
-        self.viewers[cell as usize].insert(id);
+        self.view_from(id, cell);
         if !tell {
             return;
         }
@@ -1295,10 +1308,9 @@ impl Room {
             }
             let cell = cell as u16;
             let mut counts = [0usize; 2];
-            for v in viewers {
-                let g = self.players[v].group;
-                if groups.contains(&g) {
-                    counts[g] += 1;
+            for v in viewers.values() {
+                if groups.contains(&v.group) {
+                    counts[v.group] += 1;
                 }
             }
             if counts == [0, 0] {
@@ -1325,8 +1337,7 @@ impl Room {
                 continue;
             }
             let data = assemble_snapshot(entries.iter().copied(), entries.len(), &tail);
-            for v in viewers {
-                let v = &self.players[v];
+            for v in viewers.values() {
                 if groups.contains(&v.group) {
                     self.deliver(&v.peer, &data);
                 }
