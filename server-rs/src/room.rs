@@ -47,10 +47,29 @@ pub const SEAT_GRACE_MS: f64 = 10.0 * 60_000.0;
 /// A connection's identity, unique per server.
 pub type ConnId = u64;
 
+/// What became of a frame handed to a peer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sent {
+    /// Queued behind `depth` frames.
+    Queued { depth: usize },
+    /// The client is not keeping up: its outbox is full.
+    Dropped,
+}
+
+/// What a room sent since it last reported, kept in the room (no shared
+/// counters touched per frame) and handed to the server's stats once a second.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tally {
+    pub egress_bytes: u64,
+    pub sends: u64,
+    pub depth_sum: u64,
+    pub dropped: u64,
+}
+
 /// Where a room sends a connection's frames.
 pub trait Peer: Send + Sync {
     /// Queue a frame for the client (dropped when the client is not keeping up).
-    fn send(&self, data: Bytes);
+    fn send(&self, data: Bytes) -> Sent;
     /// Close the connection; the runtime then reports it closed.
     fn close(&self);
 }
@@ -213,6 +232,8 @@ pub struct Room {
     orbit: Option<OrbitMode>,
     /// Whether the room should tick (someone joined and a connection is open).
     pub ticking: bool,
+    /// What it sent since the last report (see Tally).
+    tally: std::cell::Cell<Tally>,
 }
 
 fn unknown_command(name: &str) -> String {
@@ -268,7 +289,25 @@ impl Room {
             poll_movers: FxHashSet::default(),
             orbit: None,
             ticking: false,
+            tally: Default::default(),
         }
+    }
+
+    /// What the room sent since the last call.
+    pub fn take_tally(&self) -> Tally {
+        self.tally.take()
+    }
+
+    /// Send a frame to a player's peer, counting it.
+    fn deliver(&self, peer: &Arc<dyn Peer>, data: &Bytes) {
+        let mut t = self.tally.get();
+        t.egress_bytes += data.len() as u64;
+        t.sends += 1;
+        match peer.send(data.clone()) {
+            Sent::Queued { depth } => t.depth_sum += depth as u64,
+            Sent::Dropped => t.dropped += 1,
+        }
+        self.tally.set(t);
     }
 
     /// Players in the room.
@@ -855,7 +894,7 @@ impl Room {
             }
             let data = encode_server(&ServerMessage::View { from: FRESH_VIEW, to: cell, players });
             for id in due {
-                self.players[&id].peer.send(data.clone());
+                self.deliver(&self.players[&id].peer, &data);
             }
         }
     }
@@ -1289,11 +1328,8 @@ impl Room {
             for v in viewers {
                 let v = &self.players[v];
                 if groups.contains(&v.group) {
-                    v.peer.send(data.clone());
+                    self.deliver(&v.peer, &data);
                 }
-            }
-            if let Some(stats) = &self.opts.stats {
-                stats.record_egress(data.len() * (counts[0] + counts[1]));
             }
         }
         for &g in groups {
@@ -1325,10 +1361,7 @@ impl Room {
         }
         let data = encode_server(msg);
         for p in self.players.values() {
-            p.peer.send(data.clone());
-        }
-        if let Some(stats) = &self.opts.stats {
-            stats.record_egress(data.len() * self.players.len());
+            self.deliver(&p.peer, &data);
         }
     }
 }

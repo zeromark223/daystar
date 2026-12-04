@@ -198,6 +198,7 @@ fn tick(room: &mut Room, next_tick: &mut tokio::time::Instant, hz: u32, pace: &m
             room.set_rate(rate);
         }
         pace.stats.record_room(RoomLoad { share, hz: room.snapshot_hz(), players: room.player_count() });
+        pace.stats.record_tally(room.take_tally());
     }
     *next_tick += period(hz);
     if *next_tick < now {

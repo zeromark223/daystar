@@ -16,10 +16,12 @@ struct FakePeer {
 }
 
 impl Peer for FakePeer {
-    fn send(&self, data: Bytes) {
-        if !self.dropping.load(Ordering::Relaxed) {
-            self.received.lock().unwrap().push(decode_server(&data).expect("valid frame"));
+    fn send(&self, data: Bytes) -> Sent {
+        if self.dropping.load(Ordering::Relaxed) {
+            return Sent::Dropped;
         }
+        self.received.lock().unwrap().push(decode_server(&data).expect("valid frame"));
+        Sent::Queued { depth: 0 }
     }
     fn close(&self) {
         self.closed.store(true, Ordering::Relaxed);
@@ -31,8 +33,9 @@ impl Peer for FakePeer {
 struct CountingPeer(AtomicUsize);
 
 impl Peer for CountingPeer {
-    fn send(&self, _: Bytes) {
+    fn send(&self, _: Bytes) -> Sent {
         self.0.fetch_add(1, Ordering::Relaxed);
+        Sent::Queued { depth: 0 }
     }
     fn close(&self) {}
 }

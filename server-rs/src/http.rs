@@ -13,7 +13,7 @@ use crate::auth::Auth;
 use crate::auth::config::origin_of;
 use crate::constants::{MAX_FRAME_BYTES, valid_room_id};
 use crate::registry::{Event, Registry};
-use crate::room::Peer;
+use crate::room::{Peer, Sent};
 use crate::stats::{Stats, epoch_ms};
 use crate::ticket::{TicketUser, constant_time_eq, sign_join, verify_join};
 use axum::Router;
@@ -262,14 +262,15 @@ enum Out {
 /// The room's handle on a client: frames go to its outbox, dropped when full.
 struct OutboxPeer {
     out: mpsc::Sender<Out>,
-    stats: Arc<Stats>,
 }
 
 impl Peer for OutboxPeer {
-    fn send(&self, data: Bytes) {
+    fn send(&self, data: Bytes) -> Sent {
         let depth = self.out.max_capacity() - self.out.capacity();
-        let dropped = matches!(self.out.try_send(Out::Data(data)), Err(mpsc::error::TrySendError::Full(_)));
-        self.stats.record_outbox(depth, dropped);
+        match self.out.try_send(Out::Data(data)) {
+            Err(mpsc::error::TrySendError::Full(_)) => Sent::Dropped,
+            _ => Sent::Queued { depth },
+        }
     }
 
     fn close(&self) {
@@ -295,7 +296,7 @@ async fn connection(
 ) {
     let (mut sink, mut stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<Out>(OUTBOX);
-    let peer = Arc::new(OutboxPeer { out: out_tx, stats: stats.clone() });
+    let peer = Arc::new(OutboxPeer { out: out_tx });
     let _ = events.send(Event::Open { conn, peer, account, reconnect });
     stats.sockets.fetch_add(1, Ordering::Relaxed);
 

@@ -82,18 +82,13 @@ impl Stats {
         f64::from_bits(self.budget_bits.load(Ordering::Relaxed))
     }
 
-    /// A frame went into an outbox already holding `depth` frames (or was dropped).
-    pub fn record_outbox(&self, depth: usize, dropped: bool) {
-        self.outbox_depth_sum.fetch_add(depth as u64, Ordering::Relaxed);
-        self.outbox_sends.fetch_add(1, Ordering::Relaxed);
-        if dropped {
-            self.dropped_frames.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    /// Rooms report what they send: frame size times recipients.
-    pub fn record_egress(&self, bytes: usize) {
-        self.egress_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+    /// A room reports what it sent (once a second, not per frame: four threads
+    /// adding to the same counters for every frame fight over their cache line).
+    pub fn record_tally(&self, t: crate::room::Tally) {
+        self.egress_bytes.fetch_add(t.egress_bytes, Ordering::Relaxed);
+        self.outbox_sends.fetch_add(t.sends, Ordering::Relaxed);
+        self.outbox_depth_sum.fetch_add(t.depth_sum, Ordering::Relaxed);
+        self.dropped_frames.fetch_add(t.dropped, Ordering::Relaxed);
     }
 
     pub fn uptime_sec(&self) -> u64 {
