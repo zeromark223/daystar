@@ -40,6 +40,8 @@ Notable changes to Daystar. The format follows
 - docs/todo.md: rooms limited to an email domain (deferred), and the
   `email_verified` question to settle first.
 
+- README, Capacity: the Rust server's figures (the Coolify VM, the laptop and the
+  desktop; one room, many rooms, a room in orbit).
 - README, Capacity: many rooms and the cluster (one core with rooms of 100; a
   4-server cluster with one spanning room, and with rooms of 100 and 1,000, on the
   laptop and an i7-13700K desktop).

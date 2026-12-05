@@ -211,8 +211,60 @@ database migrations (`server-rs/migrations/`, built into the binary) at startup.
 
 ## Capacity
 
-These figures were measured with the Bun (TypeScript) server, one core each,
-before the move to Rust; the Rust server's own figures are still to be measured.
+The Rust server's figures come first; the older ones were measured with the Bun
+(TypeScript) server on one core each.
+
+### The Rust server (December 2026)
+
+Scenario as everywhere here: a host and two speakers talking in turns with real
+Opus frames, listeners walking 20% of the time, no chat, steps held 60 s (the
+second half measured). Runs 64-74 are in the load test database.
+
+**On the Coolify VM** (8 threads of a Xeon E5-2680 v4 on Proxmox, behind
+Coolify's Traefik; bots on a separate machine over a 1 Gbit LAN):
+
+| Rooms | Stable (every target met) | Fails at |
+|---|---|---|
+| One room | **4,000** (CPU 87%, tick p99 70 ms, move p99 98 ms, voice p99 153 ms) | 6,000: the room's ticks (p99 112 ms) |
+| Rooms of 4,000 | 6,000 (CPU 123%, voice p99 165 ms) | 8,000: voice p99 ~1 s |
+| Rooms of 2,000, ramping up | **8,000**, just (CPU 161%, tick p99 56 ms, voice p99 166 ms) | 8,000 when everyone arrives at once |
+
+- **About 6,000-8,000 players on this VM, a room up to ~4,000.** Rooms of 2,000
+  do better than rooms of 4,000 at the same total (voice p99 166 ms against
+  973 ms at 8,000, ~30% less bandwidth).
+- **A room is one task, so one thread.** Its ticks cost 8-10x more per player
+  here than on the desktop below: an older core in a VM, where system calls are
+  dear (kernel mitigations), and every socket write crosses Docker's veth and
+  bridge to Traefik on the room's own thread.
+- **From 8,000 to 14,000 players egress stays flat at ~520-540 Mbit/s** while
+  the server uses only 1.7-2.1 of its 8 cores and the LAN has carried
+  ~930 Mbit/s: a shared ceiling outside the server, most likely Traefik (or
+  Docker's NAT, or the VM's NIC) on the same VM. Not chased further.
+- Against the Bun server on one core of this VM (2,800 in one room, below): 4,000
+  in one room, and the other cores take more rooms.
+
+**On faster machines, server and bots on the same machine over loopback** (rooms
+of 1,000):
+
+| Machine | Server threads | Highest step meeting every target |
+|---|---|---|
+| Laptop (Ryzen AI 7 350) | 2 (P-cores) | **24,000** (26,000 fails: late ticks) |
+| Desktop (i7-13700K, RPS on loopback) | 4 | **40,000** (42,000 fails: late ticks) |
+
+**One room of everyone, desktop, 4 threads:**
+
+| Room | Holds | Then |
+|---|---|---|
+| Free to walk | **20,000** (tick p99 39 ms, voice p99 128 ms, 6.3 Gbit/s out) | 25,000 fails: everyone near everyone, ~7 Gbit/s |
+| Gathered in orbit (`--gather`) | **25,000** with joins under 60 ms p99; 40,000 still delivers every voice frame (CPU 70%, ~1 Gbit/s, voice p99 230 ms) | from 30,000 a newcomer waits seconds for the welcome (all N players and N seats) |
+| In orbit, released every 30 s (`--release-every 30`) | under 10,000 | each release costs the tick ~6 ms per 1,000 players (59 ms at 10,000, 170 ms at 25,000) |
+
+- An orbit is cheap once gathered: the server sends no positions, only voice.
+- What costs is changing it: a release sends everyone back at once, and the
+  welcome a newcomer gets lists every player and seat. Both are where a very big
+  room would be made faster next.
+
+### The Bun server, one core (before December 2026)
 
 **2,800 CCU stable in one room on one core of a Xeon E5-2680 v4** (a Coolify VM on
 Proxmox), with area of interest, using ~200 Mbps of egress. Bots ran on a separate
