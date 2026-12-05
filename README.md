@@ -603,6 +603,19 @@ so you can join and listen. `voice p50/p99` is the time from the end of a spoken
 frame to a bot receiving it through the server (before the client's playout delay);
 `voice rx` is the share of expected frames that arrived. `--chat-every 0` turns chat off.
 
+`--gather 10` has each room's host gather everyone into orbit 10 s after joining
+and keep them there (bots in orbit send no moves, like the client);
+`--release-every 30` also releases them after 30 s in orbit, so everyone goes back
+to their place at once, and gathers them again 5 s later. `join p50/p99` is the
+time from a bot starting to connect to its welcome, over the whole step, ramp
+included (a newcomer to a room in orbit is seated and gets every seat; it learns
+of the orbit from the welcome, like the client).
+
+One machine opens at most ~28,000 connections to one address. For more, give the
+server's addresses comma separated and the bots are shared out over them:
+`--target http://127.0.0.1:3300,http://127.0.0.2:3300` (Linux answers on all of
+127.0.0.0/8).
+
 ```bash
 npm run loadtest -- --target https://meet.example.com --health-token $TOKEN \
   --steps 200,400,600,800 --room-size 0 --moving 0.2 --chat-every 0 --speakers 3

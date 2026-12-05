@@ -4,6 +4,9 @@
 //! With --speakers each room also gets a host and speakers who hold a
 //! conversation with real Opus frames (tools/voice/*.ogg).
 //!
+//! With --gather each room's host gathers everyone into orbit (and with
+//! --release-every lets them go and gathers them again, over and over).
+//!
 //! Only a share of bots (--measure-share) times moves, snapshot gaps, chat and
 //! voice; the rest only count frames, in place, which keeps bots cheap.
 
@@ -30,6 +33,10 @@ const POSITION_SCALE: f64 = 4.0;
 const WALK_MS: f64 = 3000.0;
 /// A bot with no welcome this long after starting to connect closes and rejoins.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(15);
+/// With --release-every: how long a host waits after a release before gathering again.
+const REGATHER_MS: f64 = 5000.0;
+/// A host does not repeat a gather or release sooner than this (its answer may be on the way).
+const STEER_RETRY_MS: f64 = 2000.0;
 /// After the players and the tick's time (UInt32) comes the voice count.
 const VOICE_COUNT_AFTER_PLAYERS: usize = 4;
 
@@ -70,8 +77,12 @@ pub enum Part {
 
 #[derive(Clone)]
 pub struct Config {
-    /// The server's HTTP base.
-    pub base_url: String,
+    /// The server's HTTP bases (several addresses of one server): bot i uses the (i mod n)-th.
+    pub base_urls: Vec<String>,
+    /// --gather: ms after the host joins before it gathers everyone (orbit).
+    pub gather_ms: Option<f64>,
+    /// --release-every: ms in orbit before the host releases everyone.
+    pub release_every_ms: Option<f64>,
     pub chat_every_ms: f64,
     pub moving_ratio: f64,
     /// Shared clock for voice (Unix ms at the start of the run): frame k is sent
@@ -100,6 +111,8 @@ pub struct Window {
     pub chat: Histogram,
     /// Move sent -> own position seen in a snapshot.
     pub moves: Histogram,
+    /// Connecting -> welcome, every bot's every join (orbit seats newcomers).
+    pub joins: Histogram,
     /// Frame spoken (end of its 20 ms) -> received by a bot, through the server.
     pub voice: Histogram,
     /// Voice frames sent by the talkers, per room.
@@ -129,6 +142,7 @@ struct Measured {
     gaps: Histogram,
     chat: Histogram,
     moves: Histogram,
+    joins: Histogram,
     voice: Histogram,
     voice_sent: HashMap<String, u64>,
 }
@@ -141,10 +155,36 @@ struct Live {
     out: Option<mpsc::UnboundedSender<Bytes>>,
     chat_sent_at: f64,
     snapshot_hz: u8,
+    /// When it last got a welcome (ms).
+    joined_at: f64,
+    /// The room is in orbit, as of the last ORBIT frame, and since when (ms).
+    orbiting: bool,
+    orbit_since: f64,
+    /// A host's last gather or release (ms).
+    steered_at: f64,
+}
+
+impl Default for Live {
+    fn default() -> Live {
+        Live {
+            joined: false,
+            id: 0,
+            role: Role::Guest,
+            out: None,
+            chat_sent_at: 0.0,
+            snapshot_hz: 0,
+            joined_at: 0.0,
+            orbiting: false,
+            orbit_since: 0.0,
+            steered_at: 0.0,
+        }
+    }
 }
 
 pub struct Bot {
     room: String,
+    /// Which of the server's addresses it connects to.
+    base: usize,
     name: String,
     part: Part,
     host_key: String,
@@ -238,6 +278,9 @@ impl Crowd {
             started: Instant::now(),
         });
         tokio::spawn(crowd.clone().speak());
+        if crowd.cfg.gather_ms.is_some() {
+            tokio::spawn(crowd.clone().steer());
+        }
         crowd
     }
 
@@ -249,13 +292,14 @@ impl Crowd {
     pub fn add(self: &Arc<Self>, index: usize, room: &str, name: &str, part: Part, host_key: &str, voice: usize) {
         let bot = Arc::new(Bot {
             room: room.into(),
+            base: index % self.cfg.base_urls.len(),
             name: name.into(),
             part,
             host_key: host_key.into(),
             voice,
             voice_pos: AtomicU64::new(rand::rng().random_range(0..200)),
             measured: index % self.cfg.measure_every == 0,
-            live: Mutex::new(Live { joined: false, id: 0, role: Role::Guest, out: None, chat_sent_at: 0.0, snapshot_hz: 0 }),
+            live: Mutex::new(Live::default()),
         });
         {
             // Bots are numbered in the order they are added.
@@ -307,6 +351,7 @@ impl Crowd {
             gaps: m.gaps.take(),
             chat: m.chat.take(),
             moves: m.moves.take(),
+            joins: m.joins.take(),
             voice: m.voice.take(),
             voice_sent: std::mem::take(&mut m.voice_sent),
             ..Default::default()
@@ -334,13 +379,14 @@ impl Crowd {
     /// Like the web client: ask the server where to connect, until it answers
     /// (backing off up to 30 s): bots come back by themselves after the server
     /// restarts or the network drops. None once the run stops.
-    async fn place(&self, room: &str) -> Option<String> {
+    async fn place(&self, bot: &Bot) -> Option<String> {
+        let (room, base_url) = (&bot.room, &self.cfg.base_urls[bot.base]);
         let mut attempt = 0;
         loop {
             if self.stopped() {
                 return None;
             }
-            let res = self.http.post(format!("{}/api/join", self.cfg.base_url)).json(&serde_json::json!({ "room": room })).send().await;
+            let res = self.http.post(format!("{base_url}/api/join")).json(&serde_json::json!({ "room": room })).send().await;
             if let Ok(res) = res
                 && res.status().is_success()
                 && let Ok(body) = res.json::<serde_json::Value>().await
@@ -349,7 +395,7 @@ impl Crowd {
                 if !ws_url.starts_with('/') {
                     return Some(ws_url.to_string());
                 }
-                let base = url::Url::parse(&self.cfg.base_url).ok()?;
+                let base = url::Url::parse(base_url).ok()?;
                 let scheme = if base.scheme() == "https" { "wss" } else { "ws" };
                 let host = base.host_str().unwrap_or("");
                 return Some(format!("{scheme}://{}{ws_url}", base.port().map_or(host.to_string(), |p| format!("{host}:{p}"))));
@@ -369,7 +415,7 @@ impl Crowd {
         let mut walk = Walk::new(&bot, &self.cfg);
         let mut retries = 0u32;
         let mut first = true;
-        while let Some(url) = self.place(&bot.room).await {
+        while let Some(url) = self.place(&bot).await {
             if !first {
                 self.counters.rejoins.fetch_add(1, Relaxed);
             }
@@ -396,6 +442,7 @@ impl Crowd {
     /// dropped, "timeout" with no welcome in time), or None when the run stopped.
     async fn session(&self, bot: &Arc<Bot>, url: &str, walk: &mut Walk, retries: &mut u32) -> Option<String> {
         let join_by = tokio::time::Instant::now() + JOIN_TIMEOUT;
+        walk.connecting = Some(Instant::now());
         let mut stop = self.stop.clone();
         let connected = tokio::select! {
             c = tokio::time::timeout_at(join_by, RawWs::connect(url)) => c,
@@ -504,12 +551,22 @@ impl Crowd {
                 let Some(w) = read_welcome(b) else { return };
                 walk.x = w.x;
                 walk.y = w.y;
+                // Joining a room in orbit: seated already, like the client.
+                walk.orbiting = w.orbiting;
+                if let Some(at) = walk.connecting.take() {
+                    self.measured.lock().unwrap().joins.add(at.elapsed().as_secs_f64() * 1000.0);
+                }
                 {
                     let mut live = bot.live.lock().unwrap();
                     live.id = w.self_id;
                     live.role = w.role;
                     live.snapshot_hz = w.snapshot_hz;
                     live.joined = true;
+                    live.joined_at = crate::now_ms();
+                    if live.orbiting != w.orbiting {
+                        live.orbiting = w.orbiting;
+                        live.orbit_since = live.joined_at;
+                    }
                 }
                 *retries = 0;
                 if bot.part != Part::Guest {
@@ -519,6 +576,14 @@ impl Crowd {
             // Orbit on or off: only its first field (active) matters to a bot.
             op::ORBIT => {
                 walk.orbiting = b.get(1) == Some(&1);
+                // Only a host needs to know (to steer), and orbit frames are few.
+                if bot.part == Part::Host {
+                    let mut live = bot.live.lock().unwrap();
+                    if live.orbiting != walk.orbiting {
+                        live.orbiting = walk.orbiting;
+                        live.orbit_since = crate::now_ms();
+                    }
+                }
                 // The orbit's long silence is not a late snapshot.
                 walk.last_snapshot = None;
                 walk.pending.clear();
@@ -624,6 +689,42 @@ impl Crowd {
         }
     }
 
+    /// --gather: twice a second, each room's host gathers everyone once it has
+    /// been in long enough, and with --release-every releases them after a while
+    /// in orbit (gathering again REGATHER_MS later).
+    async fn steer(self: Arc<Self>) {
+        let (Some(gather_ms), release_ms) = (self.cfg.gather_ms, self.cfg.release_every_ms) else { return };
+        let mut every = tokio::time::interval(Duration::from_millis(500));
+        let mut stop = self.stop.clone();
+        loop {
+            tokio::select! {
+                _ = every.tick() => {}
+                _ = stop.changed() => return,
+            }
+            let now = crate::now_ms();
+            let hosts: Vec<Arc<Bot>> = self.conversations.lock().unwrap().values().filter_map(|c| c.talkers.first().filter(|b| b.part == Part::Host).cloned()).collect();
+            for host in hosts {
+                let mut live = host.live.lock().unwrap();
+                if !live.joined || live.role != Role::Host || now - live.steered_at < STEER_RETRY_MS {
+                    continue;
+                }
+                let msg = if !live.orbiting {
+                    let ready = now - live.joined_at >= gather_ms && (live.orbit_since == 0.0 || now - live.orbit_since >= REGATHER_MS);
+                    ready.then_some(ClientMessage::Gather)
+                } else {
+                    release_ms.filter(|r| now - live.orbit_since >= *r).map(|_| ClientMessage::Release)
+                };
+                if let (Some(msg), Some(out)) = (msg, live.out.as_ref()) {
+                    let frame = encode_client(&msg);
+                    self.counters.bytes_out.fetch_add(frame.len() as u64, Relaxed);
+                    if out.send(frame).is_ok() {
+                        live.steered_at = now;
+                    }
+                }
+            }
+        }
+    }
+
     /// Every 20 ms: send the frames that just ended, for every room's current talkers.
     async fn speak(self: Arc<Self>) {
         let mut every = tokio::time::interval(Duration::from_millis(VOICE_FRAME_MS as u64));
@@ -683,6 +784,8 @@ struct Walk {
     phase_until: f64,
     /// The host gathered everyone (orbit): stand still, like the client, until the release.
     orbiting: bool,
+    /// When this socket started connecting, until its welcome.
+    connecting: Option<Instant>,
     last_snapshot: Option<Instant>,
     /// Recently sent positions (wire units) awaiting their echo in a snapshot.
     pending: Vec<(u16, u16, Instant)>,
@@ -717,6 +820,7 @@ impl Walk {
             walking,
             phase_until,
             orbiting: false,
+            connecting: None,
             last_snapshot: None,
             pending: Vec::new(),
         }
@@ -795,11 +899,14 @@ pub struct Welcome {
     pub y: f64,
     pub role: Role,
     pub snapshot_hz: u8,
+    /// The room is in orbit (a newcomer is seated at once).
+    pub orbiting: bool,
 }
 
 /// What a bot needs from "welcome" (its own entry, the snapshot rate) without
 /// decoding the whole room: entries are id, x, y, motion, name, appearance, role,
-/// hand; then the chat history, then the rate.
+/// hand; then the chat history, the rate, the poll if any, and whether the room
+/// is in orbit.
 pub fn read_welcome(b: &[u8]) -> Option<Welcome> {
     let self_id = u16_at(b, 1)?;
     let count = u16_at(b, 3)? as usize;
@@ -823,7 +930,22 @@ pub fn read_welcome(b: &[u8]) -> Option<Welcome> {
         o += 2 + u16_at(b, o)? as usize; // text
         o += 8; // ts
     }
-    Some(Welcome { self_id, x, y, role, snapshot_hz: *b.get(o)? })
+    let snapshot_hz = *b.get(o)?;
+    o += 1;
+    if *b.get(o)? == 1 {
+        o += 1 + 4; // flag, id
+        o += 2 + u16_at(b, o)? as usize; // question
+        let options = *b.get(o)?;
+        o += 1;
+        for _ in 0..options {
+            o += 2 + u16_at(b, o)? as usize;
+        }
+        o += 1; // open
+        o += 1 + 2 * *b.get(o)? as usize; // counts
+    } else {
+        o += 1;
+    }
+    Some(Welcome { self_id, x, y, role, snapshot_hz, orbiting: *b.get(o)? == 1 })
 }
 
 #[cfg(test)]
@@ -854,8 +976,19 @@ mod tests {
             orbit: None,
         });
         let w = read_welcome(&welcome).unwrap();
-        assert_eq!((w.self_id, w.x, w.y, w.role, w.snapshot_hz), (7, 33.5, 120.25, Role::Speaker, 10));
+        assert_eq!((w.self_id, w.x, w.y, w.role, w.snapshot_hz, w.orbiting), (7, 33.5, 120.25, Role::Speaker, 10, false));
         assert!(read_welcome(&welcome[..welcome.len() - 30]).is_none());
+        // With a poll and an orbit.
+        let welcome = encode_server(&ServerMessage::Welcome {
+            self_id: 7,
+            players: vec![player(7, 33.5, Role::Guest)],
+            chat: vec![],
+            snapshot_hz: 20,
+            poll: Some(daystar::protocol::Poll { id: 3, question: "Lunch?".into(), options: vec!["Phở".into(), "Bún".into()], open: true, counts: vec![4, 1] }),
+            orbit: Some(daystar::protocol::OrbitState { start: 1, now: 2, slots: vec![] }),
+        });
+        let w = read_welcome(&welcome).unwrap();
+        assert_eq!((w.snapshot_hz, w.orbiting), (20, true));
     }
 
     #[test]
@@ -863,13 +996,14 @@ mod tests {
         let mut c = Conversation::default();
         let bot = |part| Arc::new(Bot {
             room: "r".into(),
+            base: 0,
             name: "x".into(),
             part,
             host_key: String::new(),
             voice: 0,
             voice_pos: AtomicU64::new(0),
             measured: false,
-            live: Mutex::new(Live { joined: false, id: 0, role: Role::Guest, out: None, chat_sent_at: 0.0, snapshot_hz: 0 }),
+            live: Mutex::new(Live::default()),
         });
         c.talkers = vec![bot(Part::Host), bot(Part::Speaker), bot(Part::Speaker)];
         let mut spoke = HashSet::new();

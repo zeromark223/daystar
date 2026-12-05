@@ -21,6 +21,7 @@ const COLUMNS = [
   ["gap_p99_ms", "gap p99"],
   ["chat_p99_ms", "chat p99"],
   ["voice_p99_ms", "voice p99"],
+  ["join_p99_ms", "join p99"],
   ["voice_rx_pct", "voice rx %"],
   ["people_voice_fps", "people voice/s"],
   ["drops", "drops"],

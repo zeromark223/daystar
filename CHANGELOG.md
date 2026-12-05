@@ -45,6 +45,12 @@ Notable changes to Daystar. The format follows
   laptop and an i7-13700K desktop).
 - docs/todo.md: cluster v2 with shards (under consideration), one clock for all
   of a server's rooms, and the mesh cluster's overload behaviour.
+- Load test: `--gather <s>` has each room's host gather everyone into orbit, and
+  `--release-every <s>` releases and gathers them again over and over; a
+  `join p50/p99` column times connecting to the welcome, over each step's ramp
+  and hold; `--target` takes several
+  addresses of one server and shares the bots out over them (one machine opens
+  at most ~28,000 connections to one address).
 
 ### Changed
 

@@ -57,10 +57,11 @@ pub struct RunResult {
 const CSV_COLUMNS: &[&str] = &[
     "time_s", "bots", "joined", "rooms", "snap_hz", "srv_players", "srv_cpu", "load", "out_mbps", "loop_p99_ms", "late_p99_ms", "tick_p99_ms", "rss_mb",
     "move_p50_ms", "move_p99_ms", "gap_p50_ms", "gap_p99_ms", "gap_max_ms", "chat_p50_ms", "chat_p99_ms", "voice_p50_ms", "voice_p99_ms",
+    "join_p50_ms", "join_p99_ms",
     "voice_rx_pct", "people_voice_fps", "in_mb_s", "corrections", "drops", "close_codes", "rejoins", "verdict",
 ];
 
-const HEADER: &str = "bots | rooms | snap Hz | srv players | srv CPU | load | out Mbps | loop p99 | late p99 | tick p99 | RSS MB | move p50/p99 ms | snap gap p50/p99/max ms | chat p50/p99 ms | voice p50/p99 ms | voice rx | people voice/s | in MB/s | corr | drops | rejoin | verdict";
+const HEADER: &str = "bots | rooms | snap Hz | srv players | srv CPU | load | out Mbps | loop p99 | late p99 | tick p99 | RSS MB | move p50/p99 ms | snap gap p50/p99/max ms | chat p50/p99 ms | voice p50/p99 ms | join p50/p99 ms | voice rx | people voice/s | in MB/s | corr | drops | rejoin | verdict";
 
 /// Runs on a runtime of its own with `opts.workers` threads (0 = every core),
 /// so bots never compete with whoever started the run; blocks until it ends.
@@ -161,6 +162,9 @@ async fn orchestrate(opts: &Options, out: Arc<dyn Reporter>, stop: &watch::Recei
         }
         Err(e) => return Err(e.to_string()),
     }
+    if !opts.more_targets.is_empty() {
+        out.log(&format!("Bots shared out in turn over {http_url} and {}", opts.more_targets.iter().map(|t| t.http.as_str()).collect::<Vec<_>>().join(", ")));
+    }
     out.log(&if opts.target.is_some() { format!("Target {ws_url} ({runtime_label})") } else { format!("Spawned {runtime_label} server on port {}", opts.port) });
     out.log(&format!("Bots walk {}% of the time{}", (opts.moving_ratio * 100.0).round(), if opts.chat_every_ms > 0.0 { "" } else { ", no chat" }));
     if let (Some(max), 0) = (opts.max, opts.hold) {
@@ -183,6 +187,12 @@ async fn orchestrate(opts: &Options, out: Arc<dyn Reporter>, stop: &watch::Recei
             created.push(room.ok_or(format!("{http_url}/api/rooms failed (unreachable); --speakers needs a server with roles"))?);
         }
         out.log(&format!("Each room: a host + {} speaker(s) talking in turns; the rest listen", speakers - 1));
+        if let Some(g) = opts.gather_s {
+            out.log(&format!(
+                "The host gathers everyone (orbit) {g} s after joining{}",
+                opts.release_every_s.map_or(String::new(), |r| format!(", releases them after {r} s in orbit and gathers again 5 s later"))
+            ));
+        }
         let shown: Vec<String> = created.iter().take(3).map(|(r, _)| format!("{http_url}/r/{r}")).collect();
         let more = if created.len() > 3 { format!("  (+{} more)", created.len() - 3) } else { String::new() };
         out.log(&format!("Invite link{}: {}{more}", if created.len() > 1 { "s" } else { "" }, shown.join("  ")));
@@ -197,7 +207,9 @@ async fn orchestrate(opts: &Options, out: Arc<dyn Reporter>, stop: &watch::Recei
 
     let crowd = Crowd::start(
         Config {
-            base_url: http_url.clone(),
+            base_urls: std::iter::once(http_url.clone()).chain(opts.more_targets.iter().map(|t| t.http.clone())).collect(),
+            gather_ms: opts.gather_s.map(|s| s * 1000.0),
+            release_every_ms: opts.release_every_s.map(|s| s * 1000.0),
             // With AI chat the director says who talks when; bots do not chat on their own.
             chat_every_ms: if opts.ai.is_some() { 0.0 } else { opts.chat_every_ms },
             moving_ratio: opts.moving_ratio,
@@ -282,6 +294,7 @@ async fn orchestrate(opts: &Options, out: Arc<dyn Reporter>, stop: &watch::Recei
         health: &health,
         no_server_stats,
         server_from: None,
+        step_joins: Histogram::default(),
         members: HashMap::new(),
         started_at,
         time_col,
@@ -380,8 +393,9 @@ async fn orchestrate(opts: &Options, out: Arc<dyn Reporter>, stop: &watch::Recei
             if stopped() {
                 break;
             }
-            // Measure the second half of the hold: bot reports plus the server's own samples.
-            crowd.take_window();
+            // Measure the second half of the hold: bot reports plus the server's own samples
+            // (and every join of the step).
+            m.step_joins = crowd.take_window().joins;
             if !no_server_stats {
                 m.server_from = health.fetch(crate::now_ms()).await.ok().map(|r| r.now).or(m.server_from);
             }
@@ -430,6 +444,9 @@ struct Measure<'a> {
     health: &'a HealthClient,
     no_server_stats: bool,
     server_from: Option<f64>,
+    /// Joins from the step's ramp and first half, which the row reports too
+    /// (the measured half alone has none once every bot is in).
+    step_joins: Histogram,
     /// Bots sent to each room so far: every voice frame should reach all of them.
     members: HashMap<String, usize>,
     started_at: f64,
@@ -467,7 +484,8 @@ impl Measure<'_> {
     /// One row over [t0, t1] ms: the bots' measurements since the last row and the
     /// server's samples. `full`: every bot should have joined by now.
     async fn row(&mut self, t0: f64, t1: f64, target: usize, full: bool) -> bool {
-        let w = self.crowd.take_window();
+        let mut w = self.crowd.take_window();
+        w.joins.merge(&std::mem::take(&mut self.step_joins));
         let elapsed = ((t1 - t0) / 1000.0).max(0.001);
         let mut samples: Vec<Sample> = Vec::new();
         let mut latest: Option<Sample> = None;
@@ -554,7 +572,7 @@ impl Measure<'_> {
             num(time_s), json!(target), json!(w.joined), json!(rooms), num(snap_hz), num(players), num(round(cpu, 3)), num(round(load, 2)),
             num(round(egress, 1)), num(round(loop_p99, 1)), num(round(late_p99, 1)), num(round(tick_p99, 2)), num(rss), num(pct(&w.moves, 0.5)), num(move_p99),
             num(pct(&w.gaps, 0.5)), num(gap_p99), num(pct(&w.gaps, 1.0)), num(pct(&w.chat, 0.5)), num(chat_p99), num(pct(&w.voice, 0.5)),
-            num(voice_p99), num(round(voice_share * 100.0, 1)), num(round(other_fps, 1)), num(round(in_mb_s, 1)), json!(w.corrections),
+            num(voice_p99), num(pct(&w.joins, 0.5)), num(pct(&w.joins, 0.99)), num(round(voice_share * 100.0, 1)), num(round(other_fps, 1)), num(round(in_mb_s, 1)), json!(w.corrections),
             json!(w.closes), json!(codes), json!(w.rejoins), json!(verdict),
         ];
         let two = |h: &Histogram, a: f64, b: f64| if h.total > 0 { format!("{}/{}", pct(h, a), pct(h, b)) } else { "-".into() };
@@ -578,6 +596,7 @@ impl Measure<'_> {
             format!("{:>23}", if w.gaps.total > 0 { format!("{}/{}/{}", pct(&w.gaps, 0.5), gap_p99, pct(&w.gaps, 1.0)) } else { "-".into() }),
             format!("{:>15}", two(&w.chat, 0.5, 0.99)),
             format!("{:>16}", two(&w.voice, 0.5, 0.99)),
+            format!("{:>15}", two(&w.joins, 0.5, 0.99)),
             format!("{:>8}", show(voice_share, |v| format!("{:.1}%", (v * 100.0).min(100.0)))),
             format!("{:>14}", show(other_fps, |v| format!("{v:.1}"))),
             format!("{in_mb_s:>7.1}"),

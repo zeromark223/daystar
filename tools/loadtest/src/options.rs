@@ -65,8 +65,10 @@ pub const OPTION_SPECS: &[OptionSpec] = &[
     opt("room-size", Some("0"), "<n>", "Rooms", "bots per room; 0 = everyone in one room"),
     opt("speakers", Some("0"), "<n>", "Rooms", "talkers per room: a host plus n-1 speakers holding a conversation (real Opus frames); rooms are created with POST /api/rooms and printed as invite links"),
     opt("room-prefix", Some("load"), "<s>", "Rooms", "rooms are <prefix>-all or <prefix>-0, -1, ... (not used with --speakers)"),
+    opt("gather", Some("0"), "<s>", "Rooms", "with --speakers: each room's host gathers everyone (orbit) s seconds after it joins and keeps them there; 0 = never"),
+    opt("release-every", Some("0"), "<s>", "Rooms", "with --gather: after s seconds in orbit the host releases everyone (they go back to their places at once) and gathers them again 5 s later; 0 = never"),
     opt("room", None, "<id|link>", "Rooms", "put every bot in this existing room, e.g. the one you host (its id, or its invite link); not with --room-size or --speakers"),
-    opt("target", None, "<url>", "Server", "test a running server instead of spawning one, e.g. https://meet.example.com; a room's invite link also puts every bot in that room (like --room)"),
+    opt("target", None, "<url,...>", "Server", "test a running server instead of spawning one, e.g. https://meet.example.com; a room's invite link also puts every bot in that room (like --room). Several addresses of one server, comma separated (http://127.0.0.1:3300,http://127.0.0.2:3300), share the bots out in turn: one machine opens at most ~28,000 connections to one address"),
     opt("health-token", None, "<s>", "Server", "token for the server's /api/health, if it sets HEALTH_TOKEN (default: HEALTH_TOKEN from the environment or .env)"),
     opt("port", Some("3300"), "<n>", "Server", "port for the spawned server"),
     cli(opt("log", None, "<file>", "Output", "also write the rows as CSV (default loadtest-logs/<time>-<host>.csv)")),
@@ -167,6 +169,10 @@ pub struct Options {
     pub chat_every_ms: f64,
     pub moving_ratio: f64,
     pub speakers: usize,
+    /// --gather: seconds after the host joins before it gathers everyone; None = never.
+    pub gather_s: Option<f64>,
+    /// --release-every: seconds in orbit before the host releases (and gathers again).
+    pub release_every_s: Option<f64>,
     /// Every n-th bot measures latencies (1 / --measure-share).
     pub measure_every: usize,
     pub port: u16,
@@ -180,6 +186,8 @@ pub struct Options {
     pub health_token: String,
     /// Remote server, or None to spawn a local one.
     pub target: Option<Target>,
+    /// Its other addresses (--target a,b,...): bots go to each in turn.
+    pub more_targets: Vec<Target>,
     /// The options as given, once each (for the log).
     pub argv: Vec<String>,
 }
@@ -318,7 +326,8 @@ pub fn parse_options(input: &[String], cli: bool) -> Result<Options, UsageError>
     // An invite link works too: take the id after /r/. A target that is a room's
     // invite link means that room.
     let room_of = |raw: &str| raw.split_once("/r/").map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or("").to_string());
-    let target_raw = value("target").filter(|t| !t.is_empty());
+    let targets_raw: Vec<String> = value("target").unwrap_or_default().split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+    let target_raw = targets_raw.first().cloned();
     let linked = target_raw.as_deref().and_then(room_of);
     let named = value("room").filter(|r| !r.is_empty()).map(|r| room_of(&r).unwrap_or(r));
     if let (Some(n), Some(l)) = (&named, &linked)
@@ -356,6 +365,14 @@ pub fn parse_options(input: &[String], cli: bool) -> Result<Options, UsageError>
         other => return fail(format!("--names is guest or people, got \"{other}\"")),
     };
     let max = if value("max").is_some_and(|m| !m.is_empty()) { Some(int("max", 1)? as usize) } else { None };
+    let seconds = |name: &str| -> Result<Option<f64>, UsageError> { Ok(Some(int(name, 0)? as f64).filter(|s| *s > 0.0)) };
+    let (gather_s, release_every_s) = (seconds("gather")?, seconds("release-every")?);
+    if gather_s.is_some() && speakers == 0 {
+        return fail("--gather needs a host: give --speakers 1 or more");
+    }
+    if release_every_s.is_some() && gather_s.is_none() {
+        return fail("--release-every needs --gather");
+    }
     let options = Options {
         steps,
         room_size,
@@ -365,6 +382,8 @@ pub fn parse_options(input: &[String], cli: bool) -> Result<Options, UsageError>
         chat_every_ms: int("chat-every", 0)? as f64 * 1000.0,
         moving_ratio: ratio("moving")?,
         speakers,
+        gather_s,
+        release_every_s,
         measure_every: ((1.0 / ratio("measure-share")?.max(0.001)) + 0.5).floor().max(1.0) as usize,
         port: int("port", 1)?.min(65_535) as u16,
         room_prefix: prefix,
@@ -380,6 +399,7 @@ pub fn parse_options(input: &[String], cli: bool) -> Result<Options, UsageError>
         // .env works too, so HEALTH_TOKEN need not be on the command line.
         health_token: value("health-token").or_else(|| dotenv::var("HEALTH_TOKEN")).unwrap_or_default(),
         target: target_raw.as_deref().map(parse_target).transpose()?,
+        more_targets: targets_raw.iter().skip(1).map(|t| parse_target(t)).collect::<Result<_, _>>()?,
         argv: canonical,
     };
     if options.speakers > MAX_SPEAKERS + 1 {
@@ -476,6 +496,8 @@ mod tests {
         assert_eq!(parse(&["--room", "http://x/r/abc"]).unwrap().room.as_deref(), Some("abc"));
         assert!(parse(&["--room", "abc", "--target", "http://x/r/def"]).unwrap_err().0.contains("give one"));
         assert_eq!(parse_target("ws://127.0.0.1:3300").unwrap().http, "http://127.0.0.1:3300");
+        let o = parse(&["--target", "http://127.0.0.1:3300/r/abc, http://127.0.0.2:3300"]).unwrap();
+        assert_eq!((o.room.as_deref(), o.more_targets[0].http.as_str()), (Some("abc"), "http://127.0.0.2:3300"));
     }
 
     #[test]
@@ -490,6 +512,8 @@ mod tests {
             (&["--speakers", "3", "--steps", "2,4"], "fit"),
             (&["--hold", "1"], "at least 2"),
             (&["--names", "x"], "guest or people"),
+            (&["--gather", "5"], "needs a host"),
+            (&["--speakers", "2", "--release-every", "5"], "needs --gather"),
             (&["--target", "ftp://x"], "http(s) or ws(s)"),
             (&["oops"], "Unexpected argument"),
         ] {

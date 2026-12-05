@@ -214,12 +214,13 @@ pub async fn show_run(pool: &DbPool, id: i64) -> Result<String, db::Error> {
                 or_dash(f("late_p99_ms")),
                 or_dash(f("move_p99_ms")),
                 or_dash(f("voice_p99_ms")),
+                or_dash(f("join_p99_ms")),
                 or_dash(f("rss_mb")),
                 r.get("verdict"),
             ]
         })
         .collect();
-    out += &table(&["t s", "bots", "srv CPU", "out Mbps", "loop p99", "late p99", "move p99", "voice p99", "RSS MB", "verdict"], &cells);
+    out += &table(&["t s", "bots", "srv CPU", "out Mbps", "loop p99", "late p99", "move p99", "voice p99", "join p99", "RSS MB", "verdict"], &cells);
     Ok(out)
 }
 
