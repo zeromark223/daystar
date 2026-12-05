@@ -165,3 +165,24 @@ async fn a_slow_client_gets_what_was_queued_in_order() {
         }
     }
 }
+
+/// Closing a socket that is backed up queues the close frame's empty payload;
+/// writing it must not spin (try_write_vectored of nothing writes 0 bytes)
+/// with the outbox locked, which froze the room calling `send`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_backed_up_socket_does_not_spin() {
+    let mut p = pair(false).await;
+    while p.peer.send(vec![7u8; 4_000].into()) != Sent::Dropped {}
+    p.peer.close();
+    let read_all = async {
+        loop {
+            match p.client.next().await {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                Some(Ok(_)) => {}
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), read_all).await.expect("the close arrives");
+    tokio::time::timeout(Duration::from_secs(5), closed(&mut p.events)).await.expect("the socket ends");
+    assert_eq!(p.peer.send(Bytes::from_static(b"late")), Sent::Dropped);
+}

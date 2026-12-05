@@ -187,7 +187,7 @@ impl WsPeer {
             return Sent::Dropped;
         }
         out.closing = closing;
-        // Two entries a frame: its header and its payload.
+        // Two entries a frame: its header and its payload (none when empty).
         let depth = out.queue.len() / 2;
         let control = opcode & 0x8 != 0;
         if depth >= OUTBOX && !control {
@@ -205,12 +205,12 @@ impl WsPeer {
                 }
                 Ok(w) if w < n => {
                     out.queue.push_back(Bytes::copy_from_slice(&head[w..n]));
-                    out.queue.push_back(data);
+                    push_payload(&mut out.queue, data);
                 }
                 Ok(w) => out.queue.push_back(data.slice(w - n..)),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     out.queue.push_back(Bytes::copy_from_slice(&head[..n]));
-                    out.queue.push_back(data);
+                    push_payload(&mut out.queue, data);
                 }
                 Err(_) => {
                     out.dead = true;
@@ -223,7 +223,7 @@ impl WsPeer {
         }
         let was_empty = out.queue.is_empty();
         out.queue.push_back(Bytes::copy_from_slice(&head[..n]));
-        out.queue.push_back(data);
+        push_payload(&mut out.queue, data);
         if was_empty {
             self.wake.notify_one();
         }
@@ -236,6 +236,9 @@ impl WsPeer {
         while !out.dead && !out.queue.is_empty() {
             let slices: Vec<IoSlice> = out.queue.iter().take(64).map(|b| IoSlice::new(b)).collect();
             match tcp.try_write_vectored(&slices) {
+                // Nothing written of something queued: the socket is gone (and
+                // looping would spin with the outbox locked).
+                Ok(0) => out.dead = true,
                 Ok(written) => advance(&mut out.queue, written),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return Flushed::More,
                 Err(_) => out.dead = true,
@@ -255,6 +258,14 @@ impl WsPeer {
         let mut out = self.outbox();
         out.dead = true;
         out.queue.clear();
+    }
+}
+
+/// Queue a frame's payload, unless empty: an empty entry alone in the queue
+/// would make a write of nothing.
+fn push_payload(queue: &mut VecDeque<Bytes>, data: Bytes) {
+    if !data.is_empty() {
+        queue.push_back(data);
     }
 }
 

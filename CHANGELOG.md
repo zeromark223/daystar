@@ -119,6 +119,12 @@ Notable changes to Daystar. The format follows
 
 ### Fixed
 
+- Server: closing a socket whose writes were backed up (a client gone slow,
+  e.g. bots on a saturated Wi-Fi) queued the close frame's empty payload, and
+  writing it wrote nothing, forever, with the socket's outbox locked: one core
+  spun at 100% and the room sending to that socket froze for good, its players
+  never leaving. Empty payloads are no longer queued, and a write of nothing
+  ends the socket.
 - Load test: bots spent three quarters of their CPU zero-filling tungstenite's
   128 KB read buffer before every socket read, and on a laptop that also slowed
   the server under test (memory traffic and heat next to it): earlier laptop
